@@ -236,7 +236,7 @@ impl Target {
     ) -> Result<String> {
         let mut log = RunOutput::open(&self.output)?;
         self.assert_same_run(root)?;
-        host_pipe::request_world_command(root, &self.name, &self.run, line)?;
+        host_pipe::request_world_command(&self.run, line)?;
         let expiry = Instant::now() + Duration::from_secs(5);
         while Instant::now() < expiry {
             self.assert_same_run(root)?;

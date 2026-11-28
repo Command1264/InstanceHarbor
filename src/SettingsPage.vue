@@ -13,7 +13,6 @@ import { managementPathError, type ManagementPathKind } from './management-folde
 import OverlayScroll from './components/OverlayScroll.vue'
 import { coreFamilyName } from './core-display'
 import PolicyFields from './components/PolicyFields.vue'
-import RecoveryKeyPanel from './components/RecoveryKeyPanel.vue'
 import CachePanel from './components/CachePanel.vue'
 import AboutPanel from './components/AboutPanel.vue'
 import AppUpdatePanel from './components/AppUpdatePanel.vue'
@@ -29,7 +28,7 @@ import { errorText, manage, nativeBridge, rawError, type InstanceMeta, type Jvm,
 import { pageHidden } from './page-visibility'
 const props=defineProps<{instance?:string;instanceState?:string;instanceRun?:string;worldCommandReady?:boolean;worldRuleWork?:string;restartStatus?:AutoRestartStatus|null;instanceMeta?:InstanceMeta;preferences:Preferences;preferencesRevision:string;preferencesLoaded:boolean;preferencesReady:boolean;connected:boolean;javaCandidates:JavaCandidate[];javaChecked:boolean;refreshJava:(origin:"manual"|"background",fresh?:boolean)=>Promise<void>;retryPreferences:()=>Promise<void>}>()
 const emit=defineEmits<{(e:"language-preview",v?:LanguagePreference):void;(e:'close'):void;(e:'preferences',snapshot:PreferencesSnapshot):void;(e:'dirty',dirty:boolean):void;(e:'saving',saving:boolean):void;(e:'mutating'):void;(e:'management-changed'):void;(e:'core',name:string):void}>()
-type Tab='appearance'|'global-java'|'java'|'restart'|'autorestart'|'terminal'|'initialization'|'world'|'core'|'updates'|'scan'|'creation'|'cache'|'recovery'|'test-admins'|'app-update'|'about'
+type Tab='appearance'|'global-java'|'java'|'restart'|'autorestart'|'terminal'|'initialization'|'world'|'core'|'updates'|'scan'|'creation'|'cache'|'test-admins'|'app-update'|'about'
 type TestAdminSnapshot={administrators:TestAdministrator[];luckperms:boolean;op:boolean;permissions:string[]|null;keptPermissions?:string[];group:string;revision:string;artifacts:LuckPermsArtifact[]}
 type ScanPaths={allowPaths:string[];excludePaths:string[]}
 type ScanSnapshot={policy:ScanPaths & {allow:string[];exclude:string[];managedFolders?:boolean};revision:string;base?:string;path?:string;rows?:ScanRow[]}
@@ -49,13 +48,6 @@ type CreationDefaults = { parent: string | null; revision: string }
 // The rail's update hint opens this page on "App updates".
 const tab=ref<Tab>(props.instance?'java':updateTabRequested.value?'app-update':'appearance')
 updateTabRequested.value=false
-// The recovery key is being retired (#96): only a workspace that already has a key shows its tab.
-const recoveryKeyPresent=ref(false)
-watch(()=>props.connected,async ready=>{
-  if(!ready)return
-  try{recoveryKeyPresent.value=!!(await manage<{key:unknown}>(['recovery-key-status'],'background')).key}
-  catch(e){console.warn('Recovery key status read failed',errorText(e))}
-},{immediate:true})
 const saving=ref(false), message=ref(''), error=ref('')
 // Remember which text was shown as saved or failed, so a language change cannot break the comparison.
 const savedText=ref(''), failureText=ref('')
@@ -1168,7 +1160,7 @@ void load()
   <OverlayScroll class="settings-scroll" :label="t('settings.content')"><header class="page-head"><div><h1>{{ instance ? t('settings.instanceTitle', { name: instance }) : t('nav.settings') }}</h1></div><button v-if="instance" @click="requestClose">{{ t('settings.back') }}</button></header>
     <div class="settings-layout"><nav class="settings-nav" :aria-label="t('settings.category')">
       <template v-if="instance"><button :aria-current="tab==='java'?'page':undefined" @click="switchTab('java')">{{ t('settings.java') }}</button><button :aria-current="tab==='restart'?'page':undefined" @click="switchTab('restart')">{{ t('settings.restart') }}</button><button :aria-current="tab==='autorestart'?'page':undefined" @click="switchTab('autorestart')">{{ t('settings.autoRestart') }}</button><button :aria-current="tab==='terminal'?'page':undefined" @click="switchTab('terminal')">{{ t('settings.terminal') }}</button><button :aria-current="tab==='world'?'page':undefined" @click="switchTab('world')">{{ t('settings.world') }}</button><button :aria-current="tab==='core'?'page':undefined" @click="switchTab('core')">{{ t('settings.core') }}</button></template>
-      <template v-else><button :aria-current="tab==='appearance'?'page':undefined" @click="switchTab('appearance')">{{ t('appearance.title') }}</button><button :aria-current="tab==='global-java'?'page':undefined" @click="switchTab('global-java')">{{ t('management.globalJava') }}</button><button :aria-current="tab==='updates'?'page':undefined" @click="switchTab('updates')">{{ t('settings.coreUpdates') }}</button><button :aria-current="tab==='test-admins'?'page':undefined" @click="switchTab('test-admins')">{{ t('settingsPage.testAdmins') }}</button><button :aria-current="tab==='initialization'?'page':undefined" @click="switchTab('initialization')">{{ t('settings.initialization') }}</button><button :aria-current="tab==='scan'?'page':undefined" @click="switchTab('scan')">{{ t('settings.scan') }}</button><button :aria-current="tab==='creation'?'page':undefined" @click="switchTab('creation')">{{ t('settingsPage.creationTab') }}</button><button :aria-current="tab==='cache'?'page':undefined" @click="switchTab('cache')">{{ t('components.cache.heading') }}</button><button v-if="recoveryKeyPresent" :aria-current="tab==='recovery'?'page':undefined" @click="switchTab('recovery')">{{ t('recovery.heading') }}</button><button :aria-current="tab==='app-update'?'page':undefined" @click="switchTab('app-update')">{{ t('components.update.heading') }}</button><button :aria-current="tab==='about'?'page':undefined" @click="switchTab('about')">{{ t('components.about.heading') }}</button></template>
+      <template v-else><button :aria-current="tab==='appearance'?'page':undefined" @click="switchTab('appearance')">{{ t('appearance.title') }}</button><button :aria-current="tab==='global-java'?'page':undefined" @click="switchTab('global-java')">{{ t('management.globalJava') }}</button><button :aria-current="tab==='updates'?'page':undefined" @click="switchTab('updates')">{{ t('settings.coreUpdates') }}</button><button :aria-current="tab==='test-admins'?'page':undefined" @click="switchTab('test-admins')">{{ t('settingsPage.testAdmins') }}</button><button :aria-current="tab==='initialization'?'page':undefined" @click="switchTab('initialization')">{{ t('settings.initialization') }}</button><button :aria-current="tab==='scan'?'page':undefined" @click="switchTab('scan')">{{ t('settings.scan') }}</button><button :aria-current="tab==='creation'?'page':undefined" @click="switchTab('creation')">{{ t('settingsPage.creationTab') }}</button><button :aria-current="tab==='cache'?'page':undefined" @click="switchTab('cache')">{{ t('components.cache.heading') }}</button><button :aria-current="tab==='app-update'?'page':undefined" @click="switchTab('app-update')">{{ t('components.update.heading') }}</button><button :aria-current="tab==='about'?'page':undefined" @click="switchTab('about')">{{ t('components.about.heading') }}</button></template>
       </nav><section class="sheet" :aria-busy="saving">
       <OperationButton v-if="preferencesTab && tab!=='terminal' && connected && (preferencesConflict || !preferencesReady || error)"
         :label="t('action.retryRead')" :busy-label="t('activity.loading')" :busy="retryingRead" @click="retrySettings()" />
@@ -1513,7 +1505,6 @@ void load()
           :artifacts="testAdmins?.artifacts" :busy="saving || !testAdmins" :fetching="testAdminFetching" :connected="connected" :nodes-error="testAdminNodesError" @fetch="fetchLuckPerms" />
       </template>
       <CachePanel v-else-if="tab==='cache'" :connected="connected" :path-separator="preferences.pathSeparator" />
-      <RecoveryKeyPanel v-else-if="tab==='recovery'" :connected="connected" />
       <template v-else-if="tab==='app-update'">
         <h2>{{ t('components.update.heading') }}</h2>
         <div class="field"><label for="update-channel">{{ t('components.update.channel') }}</label><div class="editor"><select id="update-channel" v-model="updateChannel" :disabled="!updateLoaded"><option value="stable">{{ t('components.update.channelStable') }}</option><option value="prerelease">{{ t('components.update.channelPrerelease') }}</option></select></div></div>

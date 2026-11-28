@@ -287,6 +287,7 @@ export function errorText(error: unknown) {
   if (raw.includes('JavaProbe')) return tr('manager.error.javaProbe')
   if (raw.includes('InstanceNotConfirmedStopped')) return tr('manager.error.instanceNotConfirmedStopped')
   if (raw.includes('ResultUnconfirmed') || raw.includes('StopResultUnconfirmed')) return tr('manager.error.resultUnconfirmed')
+  if (raw.includes('HostRestartRequired')) return tr('manager.error.hostRestartRequired')
   if (raw.includes('RunUnconfirmed')) return tr('manager.error.runUnconfirmed')
   if (raw.includes('StartIntentChanged')) return tr('manager.error.startIntentChanged')
   if (raw.includes('AlreadyManaged')) return tr('manager.error.alreadyManaged')

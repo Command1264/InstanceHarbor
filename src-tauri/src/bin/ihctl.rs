@@ -1,28 +1,4 @@
-use instanceharbor::{dispatch, dispatch_recovery_backup};
-use std::io::{self, IsTerminal, Read};
-
-struct Password(Vec<u8>);
-
-impl Drop for Password {
-    fn drop(&mut self) {
-        for byte in &mut self.0 {
-            unsafe { std::ptr::write_volatile(byte, 0) };
-        }
-    }
-}
-
-fn with_password(arguments: &[String]) -> Result<serde_json::Value, String> {
-    let stdin = io::stdin();
-    if stdin.is_terminal() {
-        return Err("RecoveryPasswordNeedsSecurePrompt".into());
-    }
-    let mut password = Password(Vec::with_capacity(1025));
-    stdin.lock().take(1025).read_to_end(&mut password.0).map_err(|_| "RecoveryPasswordReadFailed")?;
-    if password.0.is_empty() || password.0.len() > 1024 {
-        return Err("RecoveryPasswordInvalidLength".into());
-    }
-    dispatch_recovery_backup(arguments, &password.0)
-}
+use instanceharbor::dispatch;
 
 fn main() {
     #[cfg(windows)]
@@ -53,13 +29,7 @@ fn main() {
     if plain_list {
         arguments.push("--details".into());
     }
-    let result = if arguments.get(1).is_some_and(|verb| matches!(
-        verb.as_str(), "recovery-backup-export" | "recovery-backup-inspect" | "recovery-backup-restore"
-    )) {
-        with_password(&arguments)
-    } else {
-        dispatch(&arguments)
-    };
+    let result = dispatch(&arguments);
     match result {
         Ok(result) => {
             if plain_list {

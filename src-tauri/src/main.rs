@@ -367,42 +367,6 @@ async fn manage_inner(
 
 #[cfg(windows)]
 #[tauri::command]
-async fn recovery_backup(
-    action: String,
-    path: String,
-    password: String,
-    generation: Option<u64>,
-    public_key: Option<String>,
-) -> Result<serde_json::Value, String> {
-    struct Password(Vec<u8>);
-    impl Drop for Password {
-        fn drop(&mut self) {
-            for byte in &mut self.0 {
-                unsafe { std::ptr::write_volatile(byte, 0) };
-            }
-        }
-    }
-    let password = Password(password.into_bytes());
-    if password.0.is_empty() || password.0.len() > 1024 {
-        return Err("RecoveryPasswordInvalidLength".into());
-    }
-    let root = std::env::var("IH_WORKSPACE").map_err(|_| "MissingWorkspaceBinding")?;
-    let mut arguments = vec![root, format!("recovery-backup-{action}"), path];
-    match (action.as_str(), generation, public_key) {
-        ("export", Some(generation), None) => arguments.push(generation.to_string()),
-        ("inspect", None, None) => (),
-        ("restore", Some(generation), Some(public_key)) => {
-            arguments.extend([generation.to_string(), public_key]);
-        }
-        _ => return Err("InvalidRecoveryArguments".into()),
-    }
-    // Keep the passphrase out of the generic IPC diagnostics and process arguments.
-    tauri::async_runtime::spawn_blocking(move || {
-        instanceharbor::dispatch_recovery_backup(&arguments, &password.0)
-    }).await.map_err(|_| "RecoveryBackupUnconfirmed".to_owned())?
-}
-#[cfg(windows)]
-#[tauri::command]
 async fn terminal_io(
     app: tauri::AppHandle,
     run: String,
@@ -777,7 +741,6 @@ fn main() {
             manage,
             create_with_progress,
             core_maintenance_with_progress,
-            recovery_backup,
             present_window,
             system_accent_color,
             pick_management_folder,

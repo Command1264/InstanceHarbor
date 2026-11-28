@@ -315,8 +315,6 @@ pub(super) fn client(root: &Path, verb: &str, args: &[String]) -> Result<Value> 
                         | "manager-connect"
                         | "agent-list"
                         | "console-open"
-                        | "host-control"
-                        | "host-recover"
                         | "gui-attach"
                 ) =>
         {
@@ -471,49 +469,6 @@ fn reply(root: &Path, directory: &Path, state: &Mutex<State>, input: &str) -> Re
     }
     if state.fault {
         return Err("ManagerJournalUnavailable".into());
-    }
-    if matches!(verb.as_str(), "host-control" | "host-recover") {
-        drop(state);
-        let [name, expected, trailing @ ..] = args.as_slice() else {
-            return Err("InvalidHostArguments".into());
-        };
-        if !instance_name(name) || !token(expected) {
-            return Err("InvalidHostIdentity".into());
-        }
-        let stopping = matches!(trailing, [request] if verb == "host-control"
-            && (request == &format!("Stop {expected}") || request == &format!("ForceStop {expected}")));
-        if !stopping && !admitted(root, name)? {
-            return Err("InvalidHostIdentity".into());
-        }
-        let config = instance(root, name)?;
-        if config.removed {
-            return Err("InstanceRemoved".into());
-        }
-        let observed = status(root, &config)?;
-        if !matches!(observed["state"].as_str(), Some("Listening" | "Starting")) {
-            return Err("HostUnconfirmed".into());
-        }
-        let run: Run = serde_json::from_value(observed["run"].clone()).map_err(fail)?;
-        if run.id != *expected {
-            return Err("RunMismatch".into());
-        }
-        return match (verb.as_str(), trailing) {
-            ("host-recover", []) => {
-                host_pipe::recover(root, &run)?;
-                Ok(json!({"state":"Recovered","run":run}))
-            }
-            ("host-control", [request]) => {
-                if request.contains(['\n', '\r'])
-                    || !(request == &format!("Stop {expected}")
-                        || request == &format!("ForceStop {expected}")
-                        || request.starts_with(&format!("World {expected} ")))
-                {
-                    return Err("InvalidHostArguments".into());
-                }
-                Ok(json!(host_pipe::control_as_manager(&run, request)))
-            }
-            _ => Err("InvalidHostArguments".into()),
-        };
     }
     if let ("console-open", [name, run]) = (verb.as_str(), args.as_slice()) {
         drop(state);
