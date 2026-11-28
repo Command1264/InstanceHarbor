@@ -164,7 +164,6 @@ fn periodic_read(action: &str) -> bool {
             | "manager-connect"
             | "world-live-values"
             | "world-live-clock"
-            | "recovery-key-status"
             | "scan-policy"
             | "validate-scan-policy"
     )
@@ -443,9 +442,6 @@ pub fn safe_action(action: &str) -> &str {
         | "v1-handoff-rollback"
         | "adopt"
         | "legacy-preview"
-        | "recovery-key-status"
-        | "recovery-key-rotate"
-        | "host-recover"
         | "core-state"
         | "core-check"
         | "core-catalog-versions"
@@ -666,12 +662,6 @@ mod tests {
         fs::remove_dir(p).unwrap()
     }
     #[test]
-    fn host_recovery_is_named_without_accepting_argument_text() {
-        assert_eq!(safe_action("host-recover"), "host-recover");
-        assert_eq!(safe_action("host-recover arbitrary-value"), "unrecognized");
-    }
-
-    #[test]
     fn records_os_code_and_context_without_argument_or_response_values() {
         let p = folder();
         let d = Diagnostics::open(&p, String::new()).unwrap();
@@ -883,7 +873,6 @@ mod tests {
             ("manager-connect", json!(null)),
             ("world-live-values", json!({})),
             ("world-live-clock", json!({"run":"r","value":"1"})),
-            ("recovery-key-status", json!({})),
             ("core-catalog-versions", json!({"versions":[]})),
             ("core-catalog-build", json!({})),
             ("scan-policy", json!({"revision":"r"})),

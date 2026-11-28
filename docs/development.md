@@ -135,7 +135,7 @@ repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.h
 | 資料夾 | 內容 |
 | --- | --- |
 | `packaging/` | 建置、核對與封裝：`build-product.ps1` 與它呼叫的 `resolve-npm.ps1`、`verify-no-local-paths.ps1`、`verify-app-icon.ps1`、`provision-console-runtime.ps1`、`save-release-symbols.ps1`；ConPTY 釘選紀錄 `console-runtime.json`；開發版圖示 `generate-development-icons.py`；發行封裝 `pack-windows.ps1`、`install-windows.ps1`、`pack-windows-setup.ps1`、`prepare-windows-notices.py`；CI 的封裝檢查 `verify-ci-package.ps1`；Setup 的 NSIS 腳本 `windows-setup.nsi` 與 `windows-setup-*.nsh`；ZIP 內附的 `WINDOWS-GETTING-STARTED.txt`；上游授權原文 `windows-upstream-notices/`。 |
-| `scripts/` | 啟動與維運：`launch-development.ps1`（`npm run dev`）、`launch-acceptance.ps1`、`launch-product.ps1`、`manage-recovery-backup.ps1`（#96 第 2 階段移除）。 |
+| `scripts/` | 啟動與維運：`launch-development.ps1`（`npm run dev`）、`launch-acceptance.ps1`、`launch-product.ps1`。 |
 | `tests/` | 自動化測試的輔助檔與量測腳本，例如 `controlled-server.rs`、`verify-windows-setup-version.ps1`、`measure-*.ps1`。 |
 | `tests/acceptance/` | 需要真實程序、原生視窗或伺服器 JAR 的手動驗收腳本，見下一節。 |
 | `src/vendor/xterm/` | 原生後台視窗載入的 xterm.js 與 Unicode graphemes add-on，以及兩者的授權檔。 |
@@ -156,7 +156,7 @@ repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.h
 | `verify-native-console.ps1 -Mode Fixture` | 原生後台視窗（xterm）的顯示與輸入；先核對 `-Runtime` 的 ConPTY 雜湊 | 證據資料夾必須是 `.evidence/native-console-<id>`；呼叫 `verify-resident-manager.ps1 -PrepareOnly` 與 `verify-native-console-window.mjs`。`-Mode Paper` 依賴已不存在的 `verify-resident-paper.ps1`，目前無法使用。已知問題：fixture 輸出 `Done` 後狀態沒有轉為 Listening，腳本在等待 150 秒後以 `ConPTY server not ready` 失敗 |
 | `verify-resident-manager.ps1` | 常駐 Manager、批次作業與故障注入（`-Fault`、`-MissingReceipt`、`-BatchLifecycle`） | 以 `tests/controlled-server.rs` 編譯測試替身，不需要伺服器 JAR；`-BatchLifecycle` 載入同資料夾的 `verify-batch-lifecycle.ps1` |
 | `verify-resident-batch-window.mjs` | GUI 的全部操作、多選重新啟動與重開後的工作紀錄 | 先執行 `verify-resident-manager.ps1 -PrepareOnly -Evidence <資料夾>`，再執行 `node tests/acceptance/verify-resident-batch-window.mjs <同一資料夾>` |
-| `verify-recovery-pin.ps1` | 復原金鑰 pin 的退場規則（#96 第 1 階段） | 測試替身；`-LegacyBinaryDirectory` 指定 1.1.0 以前的建置以驗證舊 run |
+| `verify-recovery-pin.ps1` | 復原金鑰移除後的控制規則（#96 第 2 階段） | 測試替身；`-LegacyBinaryDirectory` 指定 1.1.0 以前的建置以驗證舊版綁定金鑰的 run |
 | `verify-windows-package.ps1` | 便攜安裝器以真實執行檔與空工作區安裝、更新與回退 | `-FixtureRoot` 必須是新資料夾；舊版套件需同時提供 `-LegacyPackageSha256` |
 | `verify-windows-setup-scope.ps1` | Setup 的兩種安裝範圍（#38），在 Windows Sandbox 內，含 UAC | 已核對的發行版 ZIP、NSIS 3.13、測試替身 `-FakeServer`；`-Evidence` 必須是新資料夾。見「安裝範圍與位置」 |
 
@@ -1340,31 +1340,39 @@ GUI 診斷紀錄每次啟動寫一組檔案，檔名為 `gui-<GUI 啟動的本�
 rc2 與開發版建立的工作區保留 `instanceharbor-v2-windows-preview-1`；1.0 照常開啟且不改寫，所以舊版仍能開啟它們。
 舊版不認得 1.0 新建的工作區，會回報 `UnsupportedWorkspace`。格式值以 `instanceharbor-<用途>-<N>` 命名，只有不相容的變更才增加 `N`。
 
-### 復原金鑰
+### 復原金鑰（已移除）
 
-`ihctl WORKSPACE recovery-key-status` 可讀取本機 DPAPI 金鑰狀態，
-`ihctl WORKSPACE recovery-key-rotate GENERATION` 依目前世代輪替金鑰，
-首次建立傳入 `none`。桌面 PowerShell 7 可使用
-`scripts/manage-recovery-backup.ps1` 透過安全提示輸入密碼，執行匯出、核對或回復金鑰。
-備份只供同一個絕對工作區路徑復原，回復前須核對公開金鑰與世代。
-應用程式設定的「復原金鑰」可操作同一套保管功能。
-已釘住復原金鑰的工作階段可從原生介面或 PowerShell 接管。流程見可信 Host 接管。
+復原金鑰已依 Issue #96 分兩階段移除。1.2.0（第 1 階段）起新啟動的伺服器不再綁定金鑰；
+目前版本（第 2 階段）移除了其餘部分：金鑰建立、輪替、匯出、還原、設定頁的「復原金鑰」分頁、
+`ihctl WORKSPACE recovery-key-*`／`recovery-backup-*`／`host-recover` 指令、`scripts/manage-recovery-backup.ps1`，
+以及 Host 端的金鑰驗證（`Rebind`、`RecoverChallenge`、`RecoverProof`）。
 
-復原金鑰正分階段移除（Issue #96）。目前是第 1 階段：
+所有伺服器都使用同一套控制條件：同一個 Windows 帳戶，且執行檔是啟動該伺服器的安裝資料夾中的 GUI 或 `ihctl.exe`。
+Manager 重啟後可以直接接手；Host 啟動時即使 run 資料夾裡有 `recovery-pin.json` 也不會讀取。
 
-- 啟動伺服器時不再寫入 `runs/<實例>/recovery-pin.json`，工作區有沒有金鑰都一樣。新的 run 一律使用無金鑰的控制條件：
-  同一個 Windows 帳戶，且執行檔是安裝資料夾的 GUI 或 `ihctl.exe`。Manager 重啟或更新後都能直接接手。
-- 舊版啟動、已釘住金鑰而且仍在執行的 Host 照舊驗證：同一個安裝的新 Manager 用 `Rebind` 接手；安裝改變時，
-  用 `ihctl WORKSPACE host-recover NAME RUN`（或設定頁「執行中工作階段」）以金鑰簽名的 `RecoverChallenge`／`RecoverProof` 接手。
-  正常停止再啟動後，這台伺服器就不再依賴金鑰。
-- 設定頁的「復原金鑰」分頁只在工作區已有金鑰時顯示，並說明此功能即將移除。沒有金鑰的工作區看不到這個分頁，
-  `recovery-key-*` 指令與 `scripts/manage-recovery-backup.ps1` 仍可使用，第 2 階段才移除。
-- 金鑰檔（工作區根目錄的 `recovery-key.dpapi.json`）與匯出的 `.ihrecovery` 備份檔不會被自動刪除。
-  確認沒有仍在執行、已釘住的 run（`runs/<實例>/recovery-pin.json` 所在的實例仍在執行）後，可以手動刪除；
-  刪除金鑰檔後設定頁不再顯示「復原金鑰」分頁。
+**舊版綁定金鑰的伺服器**：只有 1.1.0 以前的版本會在啟動時寫入 `runs/<實例>/recovery-pin.json`。
+這種 Host 仍在執行時，跑的是舊版程式，仍會拒絕原本 Manager 以外的程序；新版無法改變它的驗證規則，也不再嘗試以金鑰接手。
+新版對它送出停止、批次停止或世界指令時一律回報 `HostRestartRequired`（「需要重新啟動」），伺服器本身不受影響。
+處理方式：用啟動它的舊版 InstanceHarbor 正常停止（例如保留的便攜版資料夾），或在伺服器主控台輸入 `stop`；
+之後用目前的版本重新啟動即可。1.2.0 起 Setup 會等所有伺服器停止才更新，所以實務上只有便攜版跨版本、
+不停止伺服器就換版時才會遇到。
 
-`tests/acceptance/verify-recovery-pin.ps1` 用測試替身（`tests/controlled-server.rs`）驗證這些行為：無金鑰工作區、有金鑰時新啟動的 run 沒有 pin，
-以及搭配 `-LegacyBinaryDirectory`（指向 1.1.0 或更早的建置）時，舊版釘住的 run 仍能由重啟後的 Manager 接管與停止。
+**可手動刪除的檔案**：下列檔案不會被自動刪除，目前版本也不再讀取。確認沒有仍在執行、由舊版綁定金鑰的伺服器後可以手動刪除：
+
+| 檔案 | 位置 |
+|---|---|
+| 金鑰檔 | 工作區根目錄的 `recovery-key.dpapi.json` |
+| 金鑰鎖檔 | 工作區根目錄的 `recovery-key.lock`（若存在） |
+| 匯出的備份 | 使用者自行選擇的位置，副檔名 `.ihrecovery` |
+| 舊 run 的 pin | `runs/<實例>/recovery-pin.json`；伺服器停止後，下次啟動時 run 資料夾會移到 `history/`，之後一併留在那裡 |
+
+回退相容性：回退到 1.2.0 或 1.1.0 時，留在工作區的金鑰檔仍可被那些版本讀取；
+目前版本啟動的伺服器沒有 pin，1.2.0 與 1.1.0 的 Manager 都可以用無金鑰的條件控制它們（需是同一個安裝資料夾的執行檔）。
+
+`tests/acceptance/verify-recovery-pin.ps1` 用測試替身（`tests/controlled-server.rs`）驗證：無金鑰工作區啟動的伺服器沒有 pin、
+Manager 重啟後可以停止。搭配 `-LegacyBinaryDirectory`（指向 1.1.0 或更早的建置）時另外驗證：舊版建立金鑰檔後，
+目前的版本啟動的伺服器仍沒有 pin；舊版綁定金鑰的伺服器回報 `HostRestartRequired` 並繼續執行，用舊版停止後，
+目前的版本可以重新啟動並控制它；金鑰檔沒有被自動刪除。
 `-Evidence` 必須是新的資料夾。開發版建置只開啟 `InstanceHarbor Dev\workspaces\<名稱>`，所以另以 `-Workspace` 指定新的隔離工作區。
 
 工作區由明確路徑建立。掃描允許與排除名單支援絕對及相對路徑。管理資料夾、匯入與新建可以使用工作區 instances 底下或工作區以外的任意本機資料夾；工作區的內部資料夾、包含工作區的上層資料夾、磁碟根目錄與 UNC 路徑一律拒絕，登記後仍依掃描白名單決定是否納管。測試使用 IPv4 回環監聽。GUI 新建沿用全域 Java 設定，並自動核對需要的 Mojang JAR。1.0 遷移入口已移出正式 GUI；V1 伺服器改用「從 V1 移交伺服器」的 CLI 指令。

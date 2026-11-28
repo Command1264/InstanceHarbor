@@ -11,9 +11,6 @@ struct Guid(u32, u16, u16, [u8; 8]);
 const FILE_OPEN_DIALOG: Guid = Guid(
     0xdc1c5a9c, 0xe88a, 0x4dde, [0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7],
 );
-const FILE_SAVE_DIALOG: Guid = Guid(
-    0xc0b4e2f3, 0xba21, 0x4773, [0x8d, 0xba, 0x33, 0x5e, 0xc9, 0x46, 0xeb, 0x8b],
-);
 const FILE_DIALOG: Guid = Guid(
     0x42f85136, 0xdb7e, 0x439c, [0x85, 0xf1, 0xe4, 0x07, 0x5d, 0x13, 0x5f, 0xc8],
 );
@@ -40,8 +37,6 @@ pub enum Pick {
     Jar,
     Java,
     Json,
-    Recovery,
-    SaveRecovery,
     File,
 }
 
@@ -51,8 +46,6 @@ impl Pick {
             "jar" => Ok(Self::Jar),
             "java" => Ok(Self::Java),
             "json" => Ok(Self::Json),
-            "recovery" => Ok(Self::Recovery),
-            "save-recovery" => Ok(Self::SaveRecovery),
             "any" => Ok(Self::File),
             _ => Err("InvalidPickerKind".into()),
         }
@@ -61,7 +54,6 @@ impl Pick {
     fn options(self) -> u32 {
         FORCE_FILE_SYSTEM | PATH_MUST_EXIST | NO_RECENT | match self {
             Self::Folder => PICK_FOLDERS,
-            Self::SaveRecovery => 0,
             _ => FILE_MUST_EXIST,
         }
     }
@@ -72,7 +64,6 @@ impl Pick {
             Self::Jar => Some(("JAR", "*.jar")),
             Self::Java => Some(("java.exe", "java.exe")),
             Self::Json => Some(("JSON", "*.json")),
-            Self::Recovery | Self::SaveRecovery => Some(("InstanceHarbor", "*.ihrecovery")),
             Self::File => None,
         }
     }
@@ -169,8 +160,7 @@ pub fn select(owner: isize, current: &str, pick: Pick) -> Result<Option<String>,
     check(unsafe { CoInitializeEx(null_mut(), 2) })?;
     let _apartment = Apartment;
     let mut object = null_mut();
-    let class = if matches!(pick, Pick::SaveRecovery) { &FILE_SAVE_DIALOG } else { &FILE_OPEN_DIALOG };
-    let result = unsafe { CoCreateInstance(class, null_mut(), 1, &FILE_DIALOG, &mut object) };
+    let result = unsafe { CoCreateInstance(&FILE_OPEN_DIALOG, null_mut(), 1, &FILE_DIALOG, &mut object) };
     let dialog = Interface::from_call(result, object)?;
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let fallback = exe.parent().ok_or("FolderPickerUnavailable")?;
@@ -192,12 +182,6 @@ pub fn select(owner: isize, current: &str, pick: Pick) -> Result<Option<String>,
                 std::mem::transmute(dialog.slot(4));
             let file_type = FileType { name: name.as_ptr(), pattern: pattern.as_ptr() };
             check(set_types(this, 1, &file_type))?;
-        }
-        if matches!(pick, Pick::SaveRecovery) {
-            let set_extension: extern "system" fn(*mut c_void, *const u16) -> i32 =
-                std::mem::transmute(dialog.slot(22));
-            let extension = wide(OsStr::new("ihrecovery"));
-            check(set_extension(this, extension.as_ptr()))?;
         }
         object = null_mut();
         let result = SHCreateItemFromParsingName(initial.as_ptr(), null(), &SHELL_ITEM, &mut object);
@@ -256,6 +240,6 @@ mod tests {
             assert_eq!(pick.filter().unwrap().1, filter);
         }
         assert!(Pick::file("folder").is_err());
-        assert_eq!(Pick::SaveRecovery.options() & FILE_MUST_EXIST, 0);
+        assert!(Pick::file("recovery").is_err());
     }
 }

@@ -66,8 +66,6 @@ mod core_artifact;
 pub mod gui_singleton;
 #[path = "host_pipe.rs"]
 mod host_pipe;
-#[path = "host_recovery.rs"]
-mod host_recovery;
 #[path = "legacy_preview.rs"]
 mod legacy_preview;
 #[path = "v1_handoff.rs"]
@@ -80,8 +78,6 @@ mod policy_settings;
 mod instance_snapshot;
 #[path = "presentation.rs"]
 mod presentation;
-#[path = "recovery_keys.rs"]
-mod recovery_keys;
 #[path = "resident_manager.rs"]
 mod resident_manager;
 #[path = "manager_tray.rs"]
@@ -1460,7 +1456,7 @@ fn status(root: &Path, config: &Instance) -> Result<Value> {
         no_redirect(&path).ok().and_then(|()| read::<native_console::Choice>(&path).ok())
     });
     Ok(
-        json!({"console":console,"name":config.name,"port":config.port,"listenAddress":registered_velocity(config).map(|_| instance_listen_address(config)),"java":config.java,"state":state,"ownerPid":owner,"ownerName":owner.and_then(process_name),"consoleReady":folder.join("console-ready").is_file(),"nativeConsole":folder.join("native-console").is_file(),"recoveryPinned":folder.join(host_recovery::PIN_FILE).is_file(),"stopPhase":stop_phase,"stopToken":stop_token,"run":run,"autoRestartStatus":auto_restart}),
+        json!({"console":console,"name":config.name,"port":config.port,"listenAddress":registered_velocity(config).map(|_| instance_listen_address(config)),"java":config.java,"state":state,"ownerPid":owner,"ownerName":owner.and_then(process_name),"consoleReady":folder.join("console-ready").is_file(),"nativeConsole":folder.join("native-console").is_file(),"recoveryPinned":folder.join(LEGACY_RECOVERY_PIN).is_file(),"stopPhase":stop_phase,"stopToken":stop_token,"run":run,"autoRestartStatus":auto_restart}),
     )
 }
 
@@ -1509,6 +1505,10 @@ fn launch_host(exe: &Path, root: &Path, name: &str, run: &str) -> Result<Identit
         .ok_or("HostStartupFailed".into())
 }
 /// Run-folder record of the console tier the Host chose.
+// Written only by 1.1.0 and earlier when they pinned a run to the recovery key.
+// Status still reports it, because such a Host only takes stop requests from the
+// build that started it (#96); host_pipe::control_as_manager reports the rest.
+const LEGACY_RECOVERY_PIN: &str = "recovery-pin.json";
 const CONSOLE_TIER: &str = "console-tier.json";
 /// Written by a user-confirmed start. Only then may the Host open a console window.
 const CONSOLE_WINDOW_ALLOWED: &str = "console-window-allowed";
@@ -1596,8 +1596,6 @@ fn plan_start(root: &Path, config: &Instance) -> Result<StartPlan> {
         None
     };
     drop(runtime_lease);
-    // New runs are never pinned to a recovery key (#96). A Host started by an
-    // earlier build still reads its recovery-pin.json in host().
     Ok(StartPlan {
         config: refreshed,
         executable,
@@ -1690,7 +1688,7 @@ fn stop(root: &Path, config: &Instance, expected: &str, force: bool) -> Result<V
     if !matches!(current["state"].as_str(), Some("Listening" | "Starting")) {
         return Err("RunUnconfirmed".into());
     }
-    if let Err(error) = host_pipe::request_stop(root, &config.name, &run, force) {
+    if let Err(error) = host_pipe::request_stop(&run, force) {
         if !force || !matches!(error.as_str(), "HostUnavailable" | "Timeout") {
             return Err(error);
         }
@@ -1912,17 +1910,6 @@ fn host(root: &Path, config: &Instance, run_id: &str) -> Result<Value> {
     let host_image = this.canonicalize().map_err(fail)?;
     let gui_image = this.with_file_name(crate::desktop_channel::GUI_EXECUTABLE).canonicalize().map_err(fail)?;
     let expected = [host_image, gui_image];
-    let pin_path = folder.join(host_recovery::PIN_FILE);
-    let recovery = match fs::symlink_metadata(&pin_path) {
-        Ok(_) => {
-            no_redirect(&pin_path)?;
-            let pin: host_recovery::Pin = read(&pin_path)?;
-            let installation = host_recovery::Installation::open(&expected[0])?;
-            Some((pin, installation))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(fail(error)),
-    };
     let args = config.jvm.clone().unwrap_or_default().arguments()?;
     let stdout = File::create_new(folder.join("stdout.log")).map_err(fail)?;
     let stderr = File::create_new(folder.join("stderr.log")).map_err(fail)?;
@@ -2004,11 +1991,6 @@ fn host(root: &Path, config: &Instance, run_id: &str) -> Result<Value> {
         java: identity(pid).map_err(fail)?.ok_or("MissingJava")?,
     };
     save(&folder.join("identity.json"), &run)?;
-    let recovery = recovery
-        .map(|(pin, installation)| host_recovery::Gate::new(root, run.clone(), pin, installation))
-        .transpose()?
-        .map(|gate| std::sync::Arc::new(std::sync::Mutex::new(gate)));
-    let host_gate = recovery.as_ref().map(|gate| (root.to_owned(), gate.clone()));
     let mut world_console = world_live::ConsoleWindow::default();
     let mut first_console = if first_plan.is_some() || queued_world {
         console.as_ref().map(native_console::Console::begin_managed_input).transpose()?
@@ -2016,7 +1998,7 @@ fn host(root: &Path, config: &Instance, run_id: &str) -> Result<Value> {
         None
     };
     if let Some(console) = console.as_ref().filter(|console| console.tier() != native_console::Tier::Window) {
-        match console.serve(&run, File::open(folder.join("stdout.log")).map_err(fail)?, recovery) {
+        match console.serve(&run, File::open(folder.join("stdout.log")).map_err(fail)?) {
             Ok(()) => mark_host_phase(&folder.join("native-console")),
             Err(error) => eprintln!("Native console is unavailable: {error}"),
         }
@@ -2031,7 +2013,7 @@ fn host(root: &Path, config: &Instance, run_id: &str) -> Result<Value> {
     let diagnostics = folder.join("control-error.txt");
     thread::spawn(move || {
         if let Err(error) =
-            host_pipe::host_control(endpoint_run, expected, host_gate, send, force_send, batch_send, world_send)
+            host_pipe::host_control(endpoint_run, expected, send, force_send, batch_send, world_send)
         {
             if let Err(log_error) = fs::write(diagnostics, error.to_string()) {
                 eprintln!("Host control failed: {error}; diagnostics unavailable: {log_error}");
@@ -2471,101 +2453,6 @@ fn jobs(root: &Path) -> Result<Value> {
     });
     Ok(json!(rows))
 }
-fn recovery_workspace_id(root: &Path) -> Result<String> {
-    let hash = content_revision::revision(root.to_string_lossy().to_lowercase().as_bytes())?;
-    Ok(hash[..32].to_owned())
-}
-
-fn ensure_recovery_rotation_safe(root: &Path) -> Result<()> {
-    let runs = child_directory(root, "runs")?;
-    for entry in fs::read_dir(&runs).map_err(fail)? {
-        let entry = entry.map_err(fail)?;
-        if !entry.file_type().map_err(fail)?.is_dir() {
-            continue;
-        }
-        let folder = entry.path();
-        no_redirect(&folder)?;
-        let pin = folder.join(host_recovery::PIN_FILE);
-        match fs::symlink_metadata(&pin) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(fail(error)),
-            Ok(_) => no_redirect(&pin)?,
-        }
-        let identity = folder.join("identity.json");
-        no_redirect(&identity).map_err(|_| "RecoveryHostUnconfirmed")?;
-        let run: Run = read(&identity).map_err(|_| "RecoveryHostUnconfirmed")?;
-        if alive(&run.host)? {
-            return Err("RecoveryHostActive".into());
-        }
-    }
-    Ok(())
-}
-
-fn recovery_backup_path(input: &str) -> Result<PathBuf> {
-    let target = Path::new(input);
-    let name = target.file_name().and_then(|file| file.to_str()).ok_or("InvalidRecoveryBackupPath")?;
-    let parent = target.parent().ok_or("InvalidRecoveryBackupPath")?;
-    if !target.is_absolute() || target.extension().and_then(|ext| ext.to_str()) != Some("ihrecovery")
-        || name.contains([':', '*', '?', '"', '<', '>', '|'])
-    {
-        return Err("InvalidRecoveryBackupPath".into());
-    }
-    let parent_path = safe_directory(parent)?;
-    let lexical = path_format::display(parent);
-    let canonical = path_format::display(&parent_path);
-    if !lexical.trim_end_matches('/').eq_ignore_ascii_case(canonical.trim_end_matches('/')) {
-        return Err("RecoveryBackupPathRedirected".into());
-    }
-    Ok(parent_path.join(name))
-}
-
-pub fn dispatch_recovery_backup(arguments: &[String], password: &[u8]) -> Result<Value> {
-    let [workspace, verb, file, args @ ..] = arguments else {
-        return Err("InvalidRecoveryArguments".into());
-    };
-    let root_path = Path::new(workspace);
-    if !root_path.is_absolute() {
-        return Err("ExpectedAbsoluteWorkspace".into());
-    }
-    crate::desktop_channel::validate_workspace(root_path, false)?;
-    let root = safe_directory(root_path)?;
-    no_redirect(&root.join("workspace.json"))?;
-    if !supported_schema(&read::<String>(&root.join("workspace.json"))?) {
-        return Err("UnsupportedWorkspace".into());
-    }
-    let id = recovery_workspace_id(&root)?;
-    let path = recovery_backup_path(file)?;
-    let generation = |value: &str| value.parse::<u64>().map_err(|_| "InvalidRecoveryGeneration".to_owned());
-    if let ("recovery-backup-export", [expected]) = (verb.as_str(), args) {
-        let _guard = command_lock(&root, "recovery-key.lock", false)?;
-        let expected = generation(expected)?;
-        let bytes = recovery_keys::backup(&root, &id, expected, password)?;
-        let mut output = OpenOptions::new().write(true).create_new(true).open(&path)
-            .map_err(|error| file_error("create-recovery-backup", &path, error))?;
-        output.write_all(&bytes).and_then(|_| output.sync_all())
-            .map_err(|error| file_error("write-recovery-backup", &path, error))?;
-        return Ok(json!({"generation":expected,"backup":path_format::display(&path)}));
-    }
-    no_redirect(&path)?;
-    let mut bytes = Vec::new();
-    File::open(&path).map_err(fail)?
-        .take(recovery_keys::PORTABLE_BACKUP_BYTES as u64 + 1)
-        .read_to_end(&mut bytes).map_err(fail)?;
-    if bytes.len() > recovery_keys::PORTABLE_BACKUP_BYTES {
-        return Err("InvalidRecoveryBackupSize".into());
-    }
-    let key = match (verb.as_str(), args) {
-        ("recovery-backup-inspect", []) => recovery_keys::inspect_backup(&id, &bytes, password)?,
-        ("recovery-backup-restore", [expected, public]) => {
-            let _guard = command_lock(&root, "recovery-key.lock", false)?;
-            let key = recovery_keys::PublicKey {generation:generation(expected)?,public_key:public.clone()};
-            recovery_keys::restore_backup(&root, &id, &key, &bytes, password)?
-        }
-        _ => return Err("InvalidRecoveryArguments".into()),
-    };
-    Ok(json!({"key":key,"hostTakeoverAvailable":true}))
-}
-
 pub fn dispatch(arguments: &[String]) -> Result<Value> {
     dispatch_with_creation_progress(arguments, &|_| {})
 }
@@ -2671,23 +2558,6 @@ fn dispatch_with_progress(
     }
     if let Some(result) = creation::dispatch(&root, verb, args, progress) {
         return result;
-    }
-    if matches!(verb.as_str(), "recovery-key-status" | "recovery-key-rotate") {
-        let id = recovery_workspace_id(&root)?;
-        let workspace = id.as_str();
-        let key = match (verb.as_str(), args) {
-            ("recovery-key-status", []) => recovery_keys::current(&root, workspace)?,
-            ("recovery-key-rotate", [generation]) => {
-                let _guard = command_lock(&root, "recovery-key.lock", false)?;
-                ensure_recovery_rotation_safe(&root)?;
-                let expected = if generation == "none" { None } else {
-                    Some(generation.parse::<u64>().map_err(|_| "InvalidRecoveryGeneration")?)
-                };
-                Some(recovery_keys::rotate(&root, workspace, expected)?)
-            }
-            _ => return Err("InvalidRecoveryArguments".into()),
-        };
-        return Ok(json!({"key": key, "hostTakeoverAvailable": false}));
     }
     if verb == "compatibility-probe-check" {
         let [manifest] = args else { return Err("InvalidCompatibilityProbeManifest".into()); };
@@ -2797,7 +2667,6 @@ fn dispatch_with_progress(
             | "manager-exit"
             | "app-exit"
             | "console-open"
-            | "host-recover"
             | "gui-attach"
     ) {
         return resident_manager::client(&root, verb, args);

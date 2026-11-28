@@ -412,7 +412,6 @@ fn endpoint(run: &str) -> String {
 pub(super) fn host_control(
     run: String,
     expected: [PathBuf; 2],
-    recovery: Option<(PathBuf, std::sync::Arc<std::sync::Mutex<super::host_recovery::Gate>>)>,
     stop: SyncSender<()>,
     force: SyncSender<()>,
     batch_stop: SyncSender<super::BatchStopIntent>,
@@ -435,22 +434,9 @@ pub(super) fn host_control(
             if !alive(&peer).unwrap_or(false) {
                 return "PeerMismatch".into();
             }
-            if let Some((root, gate)) = &recovery {
-                let Ok(mut gate) = gate.lock() else { return "HostRecoveryUnconfirmed".into() };
-                if request.starts_with("Rebind ")
-                    || request.starts_with("RecoverChallenge ")
-                    || request.starts_with("RecoverProof ")
-                {
-                    return gate.request(root, &peer, request).unwrap_or_else(|error| error);
-                }
-                if !gate.authorizes(&peer) {
-                    return "HostManagerRequired".into();
-                }
-            } else {
-                let image = process_image(pid).and_then(|path| path.canonicalize().ok());
-                if !image.is_some_and(|path| expected.contains(&path)) {
-                    return "PeerMismatch".into();
-                }
+            let image = process_image(pid).and_then(|path| path.canonicalize().ok());
+            if !image.is_some_and(|path| expected.contains(&path)) {
+                return "PeerMismatch".into();
             }
             if request == format!("Probe {run}") {
                 return "RunVerified".into();
@@ -499,70 +485,26 @@ pub(super) fn host_control(
     )
 }
 
-// Used by the already-authenticated resident Manager after it binds to this run.
+/// Sends one request to the Host of `run`. A Host started by 1.1.0 or earlier
+/// with `recovery-pin.json` still runs that build's code and answers
+/// HostManagerRequired to every process except the Manager it was pinned to.
+/// The recovery key is gone (#96), so the only way back is to stop that server
+/// with the build that started it and start it again.
 pub(super) fn control_as_manager(run: &super::Run, request: &str) -> String {
-    let first = upstream(&endpoint(&run.id), request, &run.host);
-    if first != "HostManagerRequired" {
-        return first;
-    }
-    let rebind = upstream(&endpoint(&run.id), &format!("Rebind {}", run.id), &run.host);
-    if rebind == "RunVerified" {
-        upstream(&endpoint(&run.id), request, &run.host)
-    } else {
-        rebind
+    match upstream(&endpoint(&run.id), request, &run.host).as_str() {
+        "HostManagerRequired" => "HostRestartRequired".into(),
+        reply => reply.into(),
     }
 }
 
-pub(super) fn recover(root: &std::path::Path, run: &super::Run) -> super::Result<()> {
-    let address = endpoint(&run.id);
-    let payload = upstream(&address, &format!("RecoverChallenge {}", run.id), &run.host);
-    let (nonce, signature) = super::host_recovery::approve(root, run, &payload)?;
-    let proof = format!("RecoverProof {} {nonce} {signature}", run.id);
-    let response = upstream(&address, &proof, &run.host);
-    if response != "RunRecovered" {
-        return Err(response);
-    }
-    let probe = format!("Probe {}", run.id);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match upstream(&address, &probe, &run.host).as_str() {
-            "RunVerified" => return Ok(()),
-            "Timeout" if Instant::now() < deadline => thread::sleep(Duration::from_millis(30)),
-            _ => return Err("HostRecoveryUnconfirmed".into()),
-        }
-    }
-}
-
-fn dispatch_control(
-    root: &std::path::Path,
-    name: &str,
-    run: &super::Run,
-    request: &str,
-) -> super::Result<String> {
-    let first = upstream(&endpoint(&run.id), request, &run.host);
-    if first != "HostManagerRequired" {
-        return Ok(first);
-    }
-    let reply = super::resident_manager::client(
-        root,
-        "host-control",
-        &[name.into(), run.id.clone(), request.into()],
-    )?;
-    reply.as_str().map(str::to_owned).ok_or_else(|| "HostUnconfirmed".into())
-}
-
-pub(super) fn request_world_command(
-    root: &std::path::Path, name: &str, run: &super::Run, line: &str
-) -> super::Result<()> {
-    let response = dispatch_control(root, name, run, &format!("World {} {line}", run.id))?;
+pub(super) fn request_world_command(run: &super::Run, line: &str) -> super::Result<()> {
+    let response = control_as_manager(run, &format!("World {} {line}", run.id));
     if response == "WorldCommandWritten" { Ok(()) } else { Err(response) }
 }
 
-pub(super) fn request_stop(
-    root: &std::path::Path, name: &str, run: &super::Run, force: bool
-) -> super::Result<()> {
+pub(super) fn request_stop(run: &super::Run, force: bool) -> super::Result<()> {
     let action = if force { "ForceStop" } else { "Stop" };
-    let response = dispatch_control(root, name, run, &format!("{action} {}", run.id))?;
+    let response = control_as_manager(run, &format!("{action} {}", run.id));
     if response == "StopAccepted" { Ok(()) } else { Err(response) }
 }
 
@@ -579,6 +521,7 @@ pub(super) fn verify_run(run: &super::Run) -> super::Result<()> {
         "RunVerified" => Ok(()),
         "Timeout" => Err("HostProbeTimeout".into()),
         "HostUnavailable" => Err("HostPipeUnavailable".into()),
+        "HostRestartRequired" => Err("HostRestartRequired".into()),
         _ => Err("HostUnconfirmed".into()),
     }
 }
@@ -702,6 +645,41 @@ fn local_request_matching(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    // A Host started by 1.1.0 or earlier with recovery-pin.json answers
+    // HostManagerRequired to any process other than the pinned Manager (#96).
+    #[test]
+    fn a_pinned_host_from_an_earlier_build_reports_restart_required() {
+        let me = identity(std::process::id()).unwrap().unwrap();
+        let run = super::super::Run {
+            id: format!("pin-test-{}-{}", std::process::id(), super::super::clock()),
+            host: me.clone(),
+            java: me,
+        };
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let record = seen.clone();
+        let address = endpoint(&run.id);
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = serve(
+                &address,
+                None,
+                FRAME_LIMIT,
+                || send.send(()).map_err(io::Error::other),
+                |request, _| {
+                    record.lock().unwrap().push(request.to_owned());
+                    "HostManagerRequired".into()
+                },
+            );
+        });
+        receive.recv_timeout(Duration::from_secs(2)).unwrap();
+        let stop = format!("Stop {}", run.id);
+        assert_eq!(control_as_manager(&run, &stop), "HostRestartRequired");
+        assert_eq!(verify_run(&run), Err("HostRestartRequired".into()));
+        assert_eq!(request_stop(&run, false), Err("HostRestartRequired".into()));
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests, [stop.clone(), format!("Probe {}", run.id), stop], "nothing but the requests themselves is sent");
+    }
 
     #[test]
     fn local_pipe_recovers_from_partial_disconnect_and_held_connection() {
