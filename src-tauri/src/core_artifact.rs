@@ -436,6 +436,49 @@ fn sharing_runs(root: &Path, file: &Path) -> Vec<u32> {
 pub(super) mod tests {
     use super::*;
 
+    /// Another process that holds `file` open. `hold` returns only after that
+    /// process has printed a marker saying the file is open, so the time it
+    /// takes PowerShell to start never counts against the caller. Dropping the
+    /// guard ends the process.
+    pub(crate) struct Holder(std::process::Child);
+
+    impl Holder {
+        pub(crate) fn hold(file: &Path) -> Holder {
+            use std::io::{BufRead, BufReader};
+            let script = format!(
+                "$f=[IO.File]::Open('{}','Open','Read','ReadWrite'); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); Start-Sleep 120",
+                file.display()
+            );
+            let mut child = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &script])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stdout = child.stdout.take().unwrap();
+            let guard = Holder(child);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let _ = BufReader::new(stdout).read_line(&mut line);
+                let _ = tx.send(line);
+            });
+            let line = rx.recv_timeout(Duration::from_secs(60)).unwrap_or_default();
+            assert_eq!(line.trim(), "held", "the helper process did not report the open file within 60 s");
+            guard
+        }
+
+        pub(crate) fn id(&self) -> u32 {
+            self.0.id()
+        }
+    }
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     pub(crate) fn jar_with(path: &Path, entries: &[(&str, &[u8])]) {
         let mut out = Vec::new();
         let mut central = Vec::new();
@@ -631,26 +674,11 @@ Implementation-Version: 4.2.1-SNAPSHOT (git-0-b38)
         let file = dir.join("server.jar");
         fs::write(&file, b"core").unwrap();
         assert_unused(&dir, &file).unwrap();
-        let script = format!(
-            "$f=[IO.File]::Open('{}','Open','Read','ReadWrite'); Start-Sleep 20",
-            file.display()
-        );
-        let mut child = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", &script])
-            .spawn()
-            .unwrap();
-        let mut seen = false;
-        for _ in 0..100 {
-            if holders(&file).unwrap().iter().any(|(pid, _)| *pid == child.id()) {
-                seen = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        let holder = Holder::hold(&file);
+        let seen = holders(&file).unwrap().iter().any(|(pid, _)| *pid == holder.id());
         let refused = assert_unused(&dir, &file);
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(seen);
+        drop(holder);
+        assert!(seen, "Restart Manager does not list the process that holds the file");
         assert_eq!(refused.unwrap_err(), "CoreInUse");
         fs::remove_dir_all(dir).unwrap();
     }

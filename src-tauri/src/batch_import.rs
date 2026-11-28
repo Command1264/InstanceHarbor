@@ -1272,18 +1272,9 @@ mod tests {
         };
 
         // A server still running from the folder keeps its core open.
-        let script = format!("$f=[IO.File]::Open('{}','Open','Read','ReadWrite'); Start-Sleep 20", dir.join("spigot-1.8.8.jar").display());
-        let mut child = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).spawn().unwrap();
-        let mut refused = Value::Null;
-        for _ in 0..100 {
-            refused = preview(&f);
-            if refused["reason"] == "CoreInUse" {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        child.kill().unwrap();
-        child.wait().unwrap();
+        let holder = crate::windows::core_artifact::tests::Holder::hold(&dir.join("spigot-1.8.8.jar"));
+        let refused = preview(&f);
+        drop(holder);
         assert_eq!(refused["reason"], "CoreInUse", "{refused}");
 
         let row = preview(&f);
