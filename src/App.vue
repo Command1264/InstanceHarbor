@@ -26,11 +26,14 @@ import {instanceNameIssue} from './instance-name'
 import {suppressBrowserMenu} from './context-menu'
 import { batchFailureReasonId, newBatchFailures, type BatchFailure } from './operation-failures'
 import { diagnosticWarning, type DiagnosticStatus } from './diagnostic-warning'
+import { queuesBehindActive } from './refresh-queue'
 import { provideAppLanguage, type LanguagePreference } from './i18n'
 import { refreshSelectionColor, refreshSelectionTheme, resolveSelectionOpacity, resolveTheme, shouldRespondToSystemTheme } from './theme'
 import { canOpenConsole, canStop, confirmCreation, consoleFallbackReason, type ConsolePlan, coreBatchJob, errorText, manage, nativeBridge, rawError, type CoreBatch, type CoreSource, type CreationProgress, type Instance, type JavaCandidate, type Job, type Logs, type Preferences, type PreferencesSnapshot, type InstanceSnapshot, type RegistryIssue, type Presentation } from './manager'
 import { startupListRendered, startupMark, startupWindowPresented } from './startup-timing'
 import { registryDiagnosticText, registryIssueMessage } from './registry-issues'
+import { startupUpdateCheck, updateStatus, updateTabRequested } from './app-update-store'
+import { onPageShown, pageHidden } from './page-visibility'
 import './app.css'
 
 type Route='instances'|'activity'|'settings'
@@ -549,6 +552,7 @@ const accentListener=()=>{
 async function refresh(manual=false){
   if(!nativeBridge){connection.value='browser';if(manual)feedback.value=t('app.bridgeMissing');return}
   if(refreshActive){
+    if(!queuesBehindActive(manual?'manual':'background'))return
     if(manual && manualRefreshPending.value)return
     if(manual){clearRefreshFeedback();manualRefreshPending.value=true}
     refreshQueued=true;queuedManual ||= manual;return
@@ -695,6 +699,24 @@ function confirmRoute(){
   if(pendingRoute.value)navigate(pendingRoute.value)
   pendingRoute.value=null
 }
+// The default parent folder from the app settings; the dialog starts with the last known value.
+const creationParent=ref('instances')
+let creationParentEpoch=0
+async function fillCreationParent(){
+  const epoch=++creationParentEpoch
+  const shown=JSON.stringify(draft)
+  try{
+    const saved=await manage<{parent:string|null}>(['creation-defaults'],'background')
+    creationParent.value=saved.parent?createPath(saved.parent):'instances'
+  }catch(failure){
+    console.warn('Could not read the default parent folder',errorText(failure))
+    return
+  }
+  // Keep anything the user already typed in this dialog.
+  if(epoch!==creationParentEpoch||modal.value!=='create'||JSON.stringify(draft)!==shown||shown!==provisionBaseline.value)return
+  draft.parent=creationParent.value
+  provisionBaseline.value=JSON.stringify(draft)
+}
 function open(next:Mode,item?:{name:string;run?:string}){
   logsEpoch++
   modal.value=next
@@ -705,8 +727,9 @@ function open(next:Mode,item?:{name:string;run?:string}){
   logs.value=undefined
   logsError.value=''
   logsMessage.value=''
-  if(next==='create'){createNameChecked.value=false;cancelCreationPreview();Object.assign(draft,{name:'',parent:'instances',port:12010,core:'',source:'',version:'',testAdministrators:'default'})}
+  if(next==='create'){createNameChecked.value=false;cancelCreationPreview();Object.assign(draft,{name:'',parent:creationParent.value,port:12010,core:'',source:'',version:'',testAdministrators:'default'})}
   provisionBaseline.value=JSON.stringify(draft)
+  if(next==='create')void fillCreationParent()
   if(next==='remove'){removeChoice.value='retain';removeConfirmName.value=''}
   void nextTick(()=>{dialog.value?.showModal();cancelButton.value?.focus()})
   if(next==='logs'&&item){
@@ -777,6 +800,7 @@ let logsFollowTimer:ReturnType<typeof setInterval>|undefined
 watch(followedLogRun,run=>{
   clearInterval(logsFollowTimer)
   logsFollowTimer=run?setInterval(()=>{
+    if(pageHidden())return
     const name=target.value?.name
     if(name && !logsReading.value && !logsError.value)void loadLogs(name,run,true)
   },2000):undefined
@@ -1132,6 +1156,13 @@ let catalogTimer:ReturnType<typeof setInterval> | undefined
 // The development channel names its workspace under the channel name, so a narrow rail
 // wraps between words and never inside "InstanceHarbor".
 const channelInfo=ref<Pick<AboutInfo,'channel'|'workspace'>>()
+// Checks for a newer InstanceHarbor at most once a day; a failure only shows in settings (#65).
+onMounted(()=>{void startupUpdateCheck()})
+function openUpdateSettings(){
+  updateTabRequested.value=true
+  navigate('settings')
+  if(route.value!=='settings')updateTabRequested.value=false
+}
 onMounted(async()=>{
   if(!nativeBridge)return
   try{channelInfo.value=await invoke<AboutInfo>('about_info')}
@@ -1140,9 +1171,18 @@ onMounted(async()=>{
 onMounted(() => {
   if (!nativeBridge) return
   refreshCatalog()
-  catalogTimer = setInterval(refreshCatalog, catalogRefreshInterval)
+  catalogTimer = setInterval(()=>{if(!pageHidden())refreshCatalog()}, catalogRefreshInterval)
 })
 onUnmounted(() => clearInterval(catalogTimer))
+// Fast open (#56): a window shown again reads what changed while it was hidden.
+let stopPageShown:(()=>void)|undefined
+onMounted(()=>{
+  stopPageShown=onPageShown(()=>{
+    void refresh()
+    if(nativeBridge){void refreshJobs();refreshCatalog()}
+  })
+})
+onUnmounted(()=>stopPageShown?.())
 onMounted(()=>{
   document.addEventListener('contextmenu',suppressBrowserMenu)
   media.addEventListener('change',themeListener)
@@ -1151,6 +1191,7 @@ onMounted(()=>{
   if(nativeBridge)void discoverJava()
   void refresh()
   timer=setInterval(()=>{
+    if(pageHidden())return
     void refresh()
     if(++pollTick%2===0)void refreshJobs()
   },1500)
@@ -1159,7 +1200,7 @@ onUnmounted(()=>{clearRefreshFeedback();document.removeEventListener('contextmen
 </script>
 <template>
   <a class="skip" href="#view">{{ t('skip.main') }}</a>
-  <div class="app"><aside class="rail"><div class="brand"><img :src="brandLogo" width="16" height="16" alt=""><span class="brand-name" :title="productTitle(channelInfo)">{{ channelInfo?.channel ?? 'InstanceHarbor' }}<span v-if="channelInfo?.workspace" class="brand-workspace"><span class="sr-only"> — </span>{{ channelInfo.workspace }}</span></span></div><nav :aria-label="t('nav.main')"><button :aria-current="route==='instances'?'page':undefined" @click="navigate('instances')">{{ t('nav.instances') }}</button><button :aria-current="route==='activity'?'page':undefined" @click="navigate('activity')">{{ t('nav.activity') }}</button><button :aria-current="route==='settings'&&!settingsName?'page':undefined" @click="navigate('settings')">{{ t('nav.settings') }}</button></nav></aside>
+  <div class="app"><aside class="rail"><div class="brand"><img :src="brandLogo" width="16" height="16" alt=""><span class="brand-name" :title="productTitle(channelInfo)">{{ channelInfo?.channel ?? 'InstanceHarbor' }}<span v-if="channelInfo?.workspace" class="brand-workspace"><span class="sr-only"> — </span>{{ channelInfo.workspace }}</span></span></div><button v-if="updateStatus?.update" type="button" class="update-hint" :aria-label="t('components.update.hintLabel',{version:updateStatus.update.version})" @click="openUpdateSettings">{{ t('components.update.hint',{version:updateStatus.update.version}) }}</button><nav :aria-label="t('nav.main')"><button :aria-current="route==='instances'?'page':undefined" @click="navigate('instances')">{{ t('nav.instances') }}</button><button :aria-current="route==='activity'?'page':undefined" @click="navigate('activity')">{{ t('nav.activity') }}</button><button :aria-current="route==='settings'&&!settingsName?'page':undefined" @click="navigate('settings')">{{ t('nav.settings') }}</button></nav></aside>
     <main id="view" :class="{'route-settings':route==='settings'}"><div v-if="!nativeBridge" class="notice error" role="alert">{{ t('app.bridgeNotice') }}</div>
       <aside v-if="route==='instances' && (registryIssues.length || listUnavailable)" class="registry-notice" role="status">
         <p v-if="listUnavailable">{{ listUnavailable }}</p>

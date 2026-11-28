@@ -10,9 +10,19 @@ mod system_accent;
 #[cfg(windows)]
 mod webview_runtime;
 mod startup_prefetch;
+mod startup_theme;
 mod startup_timing;
 #[cfg(windows)]
+mod startup_guard;
+mod fast_open;
+#[cfg(windows)]
+mod webview_events;
+#[cfg(windows)]
+mod webview_start;
+#[cfg(windows)]
 mod exit_watchdog;
+#[cfg(windows)]
+mod manager_attach;
 mod window_placement;
 #[cfg(windows)]
 use instanceharbor::desktop_channel;
@@ -22,6 +32,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 static IPC_ID: AtomicU64 = AtomicU64::new(1);
 static WINDOW_REVEALED: AtomicBool = AtomicBool::new(false);
 static PREFETCH: startup_prefetch::Prefetch = startup_prefetch::Prefetch::new();
+fn background_color(dark: bool) -> tauri::window::Color {
+    let (red, green, blue) = startup_theme::background(dark);
+    tauri::window::Color(red, green, blue, 255)
+}
 fn diagnostic_write(result: Result<(), String>) {
     if let Err(error) = result {
         eprintln!("GUI diagnostic write failed: {error}")
@@ -63,6 +77,19 @@ fn open_about_link(link: String) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = link;
+        Err("AboutUnavailable".into())
+    }
+}
+/// Opens the GitHub page of one release; `tag` is checked against the version format (#65).
+#[tauri::command]
+fn open_update_release(tag: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        about_links::open_release(&tag)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = tag;
         Err("AboutUnavailable".into())
     }
 }
@@ -149,7 +176,7 @@ fn caption_color(window: &tauri::WebviewWindow, dark: bool) -> Result<(), String
     for (attribute, color) in colors {
         let result = unsafe {
             DwmSetWindowAttribute(
-                hwnd.0 as *mut c_void,
+                hwnd.0,
                 attribute,
                 &color as *const u32 as *const c_void,
                 4,
@@ -201,10 +228,14 @@ fn present_window_inner(window: tauri::WebviewWindow, theme: String) -> Result<(
     };
     window.set_theme(theme).map_err(|error| error.to_string())?;
     #[cfg(windows)]
-    let caption = caption_color(
-        &window,
-        window.theme().map_err(|error| error.to_string())? == tauri::Theme::Dark,
-    );
+    let dark = window.theme().map_err(|error| error.to_string())? == tauri::Theme::Dark;
+    #[cfg(windows)]
+    let caption = caption_color(&window, dark);
+    // Keep what WebView2 shows before it draws in step with the page (see startup_theme).
+    #[cfg(windows)]
+    if let Err(error) = window.set_background_color(Some(background_color(dark))) {
+        eprintln!("Could not set the window background color: {error}");
+    }
     // Only the first call reveals the window. Later theme refreshes must not pull a
     // window the user hid in the notification area back onto the screen.
     if !WINDOW_REVEALED.load(Ordering::SeqCst)
@@ -216,6 +247,8 @@ fn present_window_inner(window: tauri::WebviewWindow, theme: String) -> Result<(
         startup_timing::mark("window-shown");
     }
     WINDOW_REVEALED.store(true, Ordering::SeqCst);
+    #[cfg(windows)]
+    startup_guard::mark_revealed();
     #[cfg(windows)]
     caption?;
     Ok(())
@@ -240,13 +273,31 @@ async fn create_with_progress(
     draft: String,
     progress: tauri::ipc::Channel<instanceharbor::CreationPhase>,
 ) -> Result<serde_json::Value, String> {
-    manage_recorded(vec!["gui-create-confirm".into(), work, draft], Some("manual".into()), Some(progress)).await
+    manage_recorded(vec!["gui-create-confirm".into(), work, draft], Some("manual".into()), Some(Progress::Creation(progress))).await
+}
+
+/// A core install or restore whose steps reach the GUI as they happen (#60).
+#[tauri::command]
+async fn core_maintenance_with_progress(
+    arguments: Vec<String>,
+    progress: tauri::ipc::Channel<instanceharbor::CoreUpdatePhase>,
+) -> Result<serde_json::Value, String> {
+    if !arguments.first().is_some_and(|verb| matches!(verb.as_str(), "core-install-latest" | "core-install" | "core-restore" | "core-install-version")) {
+        return Err("InvalidCoreArguments".into());
+    }
+    manage_recorded(arguments, Some("manual".into()), Some(Progress::Core(progress))).await
+}
+
+/// Where a long operation reports its steps.
+enum Progress {
+    Creation(tauri::ipc::Channel<instanceharbor::CreationPhase>),
+    Core(tauri::ipc::Channel<instanceharbor::CoreUpdatePhase>),
 }
 
 async fn manage_recorded(
     arguments: Vec<String>,
     origin: Option<String>,
-    progress: Option<tauri::ipc::Channel<instanceharbor::CreationPhase>>,
+    progress: Option<Progress>,
 ) -> Result<serde_json::Value, String> {
     if arguments.first().is_some_and(|verb| matches!(
         verb.as_str(), "instance-diagnostics" | "import-batch-preview" | "import-batch-status"
@@ -280,7 +331,7 @@ async fn manage_recorded(
 }
 async fn manage_inner(
     arguments: Vec<String>,
-    progress: Option<tauri::ipc::Channel<instanceharbor::CreationPhase>>,
+    progress: Option<Progress>,
 ) -> Result<serde_json::Value, String> {
     let root = std::env::var("IH_WORKSPACE")
         .map_err(|_| "MissingWorkspaceBinding: 未指定管理工作區。")?;
@@ -298,9 +349,14 @@ async fn manage_inner(
     }
     command.extend(arguments);
     tauri::async_runtime::spawn_blocking(move || match progress {
-        Some(channel) => instanceharbor::dispatch_with_creation_progress(&command, &|phase| {
+        Some(Progress::Creation(channel)) => instanceharbor::dispatch_with_creation_progress(&command, &|phase| {
             if let Err(error) = channel.send(phase) {
                 eprintln!("GUI creation progress delivery failed: {error}");
+            }
+        }),
+        Some(Progress::Core(channel)) => instanceharbor::dispatch_with_core_progress(&command, &|phase| {
+            if let Err(error) = channel.send(phase) {
+                eprintln!("GUI core progress delivery failed: {error}");
             }
         }),
         None => instanceharbor::dispatch(&command),
@@ -427,6 +483,13 @@ const CONSOLE_MIN_SIZE: window_placement::LogicalSize = window_placement::Logica
     height: 280.0,
 };
 
+/// The Tauri context of the GUI and the console viewer. Its default window icon is what
+/// Windows shows in the title bar, the taskbar and Alt+Tab; build.rs points it at the icon of
+/// the channel (app_icon.rs). Every window comes from this one context.
+fn tauri_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 #[cfg(windows)]
 fn run_console(workspace: &str) -> Result<(), String> {
     desktop_channel::validate_workspace(std::path::Path::new(workspace), false)?;
@@ -435,7 +498,7 @@ fn run_console(workspace: &str) -> Result<(), String> {
     let Some(viewer) = instanceharbor::ConsoleViewer::start(workspace)? else {
         return Ok(());
     };
-    let mut context = tauri::generate_context!();
+    let mut context = tauri_context();
     context.config_mut().identifier = desktop_channel::IDENTIFIER.into();
     context.config_mut().app.windows.clear();
     context.config_mut().app.security.csp = Some(serde_json::from_value(json!(
@@ -452,6 +515,15 @@ fn run_console(workspace: &str) -> Result<(), String> {
             terminal_close
         ])
         .setup(move |app| {
+            use tauri::Manager;
+            // Tray Quit and `app-exit` end the viewer with the GUI and the Manager (#114).
+            let quit = app.state::<instanceharbor::ConsoleViewer>().quit_requests()?;
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                if quit.recv().is_ok() {
+                    handle.exit(0);
+                }
+            });
             let window = tauri::WebviewWindowBuilder::new(
                 app,
                 "console",
@@ -510,6 +582,7 @@ fn attach_to_manager() {
     };
     let pid = std::process::id().to_string();
     let mut last_error: Option<String> = None;
+    let mut failures = 0u32;
     loop {
         // A closing GUI must not start the Manager again: the user may have just quit it.
         if exit_watchdog::closing() {
@@ -517,10 +590,14 @@ fn attach_to_manager() {
             continue;
         }
         match instanceharbor::dispatch(&[root.clone(), "gui-attach".into(), pid.clone()]) {
-            Ok(_) => last_error = None,
+            Ok(_) => {
+                last_error = None;
+                failures = 0;
+            }
             // A Manager that is quitting is about to close this GUI.
             Err(error) if error == "ManagerExiting" => {}
             Err(error) => {
+                failures = failures.saturating_add(1);
                 if last_error.as_deref() != Some(error.as_str()) {
                     eprintln!("Could not attach to the Manager: {error}");
                     if let Ok(log) = diagnostics::global() {
@@ -530,12 +607,17 @@ fn attach_to_manager() {
                 }
             }
         }
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::thread::sleep(manager_attach::retry_delay(failures));
     }
 }
 
 fn main() {
     startup_timing::mark("main");
+    // Before any thread or child process starts: read once and drop from the environment.
+    #[cfg(windows)]
+    let simulate = webview_start::simulation();
+    #[cfg(windows)]
+    fast_open::configure();
     #[cfg(windows)]
     let _installation = match instanceharbor::installation::acquire() {
         Ok(lease) => lease,
@@ -595,15 +677,22 @@ fn main() {
     #[cfg(windows)]
     let _gui_lease = match instanceharbor::gui_singleton::acquire() {
         Ok(Some(lease)) => lease,
-        Ok(None) => {
-            let existing_window_found = instanceharbor::gui_singleton::focus_existing();
-            if let Ok(log) = diagnostics::global() {
-                diagnostic_write(log.record(
-                    json!({"type":"gui-duplicate","existingWindowFound":existing_window_found}),
-                ));
+        Ok(None) => match replace_stuck_gui() {
+            Ok(lease) => lease,
+            Err(holder) => {
+                // A GUI in fast open mode shows its hidden window and resumes its page (#56).
+                startup_guard::request_show(&desktop_channel::gui_lock_name(desktop_channel::workspace_name().as_deref()));
+                let existing_window_found = instanceharbor::gui_singleton::focus_existing();
+                if let Ok(log) = diagnostics::global() {
+                    diagnostic_write(log.record(json!({
+                        "type":"gui-duplicate",
+                        "existingWindowFound":existing_window_found,
+                        "holder":holder,
+                    })));
+                }
+                return;
             }
-            return;
-        }
+        },
         Err(error) => {
             eprintln!("InstanceHarbor GUI instance check failed: {error}");
             std::process::exit(1);
@@ -621,11 +710,41 @@ fn main() {
             }
         }
     }
+    // Publish this GUI as the lock holder, so a later launch can replace it if it never
+    // shows its window, and end it if that window is not shown in time (#117).
+    #[cfg(windows)]
+    {
+        let lock = desktop_channel::gui_lock_name(desktop_channel::workspace_name().as_deref());
+        if let Err(error) = startup_guard::publish(
+            &lock,
+            startup_guard::current_workspace(|| None),
+            simulate != Some(webview_start::Simulate::HangDeaf),
+        ) {
+            eprintln!("GUI owner record unavailable: {error}");
+            if let Ok(log) = diagnostics::global() {
+                diagnostic_write(log.record(json!({"type":"gui-owner-record","error":diagnostics::safe_error(&error)})));
+            }
+        }
+        startup_guard::start_deadline(startup_timing::since_start);
+    }
     match diagnostics::global(){
         Ok(log)=>diagnostic_write(log.record(json!({"type":"gui-start","pid":std::process::id(),"version":env!("CARGO_PKG_VERSION"),"commit":instanceharbor::about::COMMIT,"executableFingerprint":std::env::current_exe().ok().map(|p|diagnostics::path_fingerprint(&p)),"workspaceFingerprint":std::env::var("IH_WORKSPACE").ok().map(|p|diagnostics::path_fingerprint(std::path::Path::new(&p)))}))),
         Err(error)=>eprintln!("GUI diagnostics unavailable: {error}"),
     }
     startup_timing::mark("diagnostics-open");
+    // Settings may have scheduled this WebView2 folder for deletion; WebView2 has not opened it yet.
+    #[cfg(windows)]
+    if let Some(result) = instanceharbor::clear_scheduled_webview() {
+        if let Ok(log) = diagnostics::global() {
+            diagnostic_write(log.record(match &result {
+                Ok(()) => json!({"type":"webview-cache-cleared"}),
+                Err(error) => json!({"type":"webview-cache-clear-failed","error":diagnostics::safe_error(error)}),
+            }));
+        }
+        if let Err(error) = result {
+            eprintln!("Scheduled WebView2 cache clear failed: {error}");
+        }
+    }
     // The workspace is bound; read what the first screen needs while WebView2 starts.
     #[cfg(windows)]
     for verb in startup_prefetch::VERBS {
@@ -633,7 +752,7 @@ fn main() {
             tauri::async_runtime::block_on(manage_recorded(vec![verb.into()], None, None))
         });
     }
-    let mut context = tauri::generate_context!();
+    let mut context = tauri_context();
     // Acceptance uses the debug profile, so set this before Tauri creates windows.
     let enable_devtools = cfg!(any(debug_assertions, feature = "development-channel"))
         && !cfg!(feature = "acceptance-ui");
@@ -657,6 +776,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             manage,
             create_with_progress,
+            core_maintenance_with_progress,
             recovery_backup,
             present_window,
             system_accent_color,
@@ -666,19 +786,40 @@ fn main() {
             report_gui_event,
             about_info,
             open_about_link,
+            open_update_release,
             report_startup_timing
         ])
         .setup(move |app| {
             startup_timing::mark("setup");
             #[cfg(windows)]
             for config in &main_window {
-                let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
+                // The page's first frame follows the window's theme, and WebView2 shows this
+                // color until it draws (see startup_theme).
+                let saved = std::env::var_os("IH_WORKSPACE")
+                    .and_then(|workspace| startup_theme::saved(std::path::Path::new(&workspace)));
+                let dark = startup_theme::dark(saved, startup_theme::windows_dark);
+                startup_timing::mark("window-theme");
+                let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
+                    .theme(Some(if dark { tauri::Theme::Dark } else { tauri::Theme::Light }))
+                    .background_color(background_color(dark));
+                // configure_desktop always names the profile folder. Without one, Tauri picks
+                // its own default, so wry creates the environment as before.
                 let window = match workspace_binding::webview_data_directory() {
-                    Some(folder) => window.data_directory(folder),
+                    Some(folder) => {
+                        startup_timing::mark("webview-environment");
+                        let environment = webview_start::environment(&folder, simulate)?;
+                        window.data_directory(folder).with_environment(environment)
+                    }
                     None => window,
-                }
-                .build()?;
+                };
+                startup_timing::mark("webview-controller");
+                webview_events::step("controller", "started", None);
+                let window = window.build().inspect_err(|_| webview_events::step("controller", "failed", None))?;
+                webview_events::step("controller", "created", None);
                 startup_timing::mark("window-built");
+                if let Err(error) = window.with_webview(move |webview| webview_start::watch(webview, simulate)) {
+                    eprintln!("Could not watch the WebView2 processes: {error}");
+                }
                 let size = window_placement::LogicalSize {
                     width: config.width,
                     height: config.height,
@@ -699,10 +840,26 @@ fn main() {
                     }
                     Err(error) => eprintln!("GUI exit watchdog cannot see the main window: {error}"),
                 }
-                window.on_window_event(|event| {
-                    if matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
-                        exit_watchdog::arm();
+                fast_open::install(&window);
+                let main = window.clone();
+                window.on_window_event(move |event| match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        let revealed = WINDOW_REVEALED.load(Ordering::SeqCst);
+                        let (enabled, quitting) = (fast_open::enabled(), fast_open::quitting());
+                        if let Ok(log) = diagnostics::global() {
+                            diagnostic_write(log.record(json!({
+                                "type":"gui-close-requested","fastOpen":enabled,"revealed":revealed,"quitting":quitting,
+                            })));
+                        }
+                        if fast_open::on_close(enabled, quitting, revealed) == fast_open::Close::Hide {
+                            api.prevent_close();
+                            fast_open::hide(&main);
+                        } else {
+                            exit_watchdog::arm();
+                        }
                     }
+                    tauri::WindowEvent::Destroyed => exit_watchdog::arm(),
+                    _ => {}
                 });
             }
             // The Manager owns the notification-area icon; attaching starts it if needed.
@@ -744,6 +901,131 @@ fn main() {
             }
             eprintln!("InstanceHarbor 啟動失敗：{error}");
             std::process::exit(1)
+        }
+    }
+}
+
+/// The GUI lock is held by a GUI of this installation and workspace that started more
+/// than 15 seconds ago and never showed its window: end it and take the lock (#117).
+/// Otherwise returns what was seen about the holder, for the `gui-duplicate` record.
+#[cfg(windows)]
+fn replace_stuck_gui() -> Result<std::os::windows::io::OwnedHandle, serde_json::Value> {
+    let lock = desktop_channel::gui_lock_name(desktop_channel::workspace_name().as_deref());
+    let owner = startup_guard::read(&lock);
+    let holder = owner.as_ref().and_then(startup_guard::open_verified);
+    let workspace = startup_guard::current_workspace(|| workspace_binding::default_workspace().ok());
+    let now = startup_guard::now();
+    let seen = owner.map(|owner| json!({
+        "verified":holder.is_some(),
+        "sameWorkspace":owner.workspace == workspace,
+        "revealed":owner.revealed,
+        "ageMs":now.saturating_sub(owner.created) / 10_000,
+    }));
+    let (startup_guard::Takeover::Replace(owner), Some(holder)) =
+        (startup_guard::decide(owner, now, workspace, holder.is_some()), holder.as_ref())
+    else {
+        return Err(seen.unwrap_or(serde_json::Value::Null));
+    };
+    let ended = startup_guard::end(&lock, holder);
+    // The lock is released when the holder's process ends; give Windows a moment.
+    let mut lease = None;
+    if matches!(ended, startup_guard::Ended::Quit | startup_guard::Ended::Terminated) {
+        for _ in 0..20 {
+            match instanceharbor::gui_singleton::acquire() {
+                Ok(Some(acquired)) => {
+                    lease = Some(acquired);
+                    break;
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                Err(error) => {
+                    eprintln!("InstanceHarbor GUI instance check failed: {error}");
+                    break;
+                }
+            }
+        }
+    }
+    if let Ok(log) = diagnostics::global() {
+        let age = startup_guard::now().saturating_sub(owner.created) / 10_000;
+        diagnostic_write(log.record(json!({
+            "type":"gui-takeover",
+            "holderPid":owner.pid,
+            "holderAgeMs":age,
+            "ended":ended.name(),
+            "lockTaken":lease.is_some(),
+        })));
+    }
+    lease.ok_or_else(|| json!({"takeover":ended.name()}))
+}
+
+#[cfg(test)]
+mod console_viewer_exit_tests {
+    fn body(source: &str, start: &str) -> String {
+        let rest = source.split(start).nth(1).unwrap_or_else(|| panic!("{start} exists"));
+        rest.split("\n}\n").next().unwrap().to_owned()
+    }
+
+    // Production code only, with Windows line endings removed: these tests name the same calls.
+    fn source() -> String {
+        let source = include_str!("main.rs").replace("\r\n", "\n");
+        let production = source.split("#[cfg(test)]\nmod console_viewer_exit_tests").next().unwrap();
+        assert!(production.len() < source.len(), "the test module is split off");
+        production.to_owned()
+    }
+
+    #[test]
+    fn closing_the_last_tab_ends_the_viewer_process() {
+        // ConsoleViewer::close decides whether this was the last tab (console_viewer tests).
+        let close = body(&source(), "fn terminal_close(");
+        assert!(close.contains("let (removed, exit) = viewer.close(&run, version)?;"));
+        assert!(close.contains("if exit {\n        app.exit(0);\n    }"));
+    }
+
+    #[test]
+    fn the_x_button_hides_the_viewer_and_a_manager_quit_ends_it() {
+        let console = body(&source(), "fn run_console(");
+        assert!(console.contains("api.prevent_close();") && console.contains("window_handle.hide()"));
+        assert!(console.contains("let quit = app.state::<instanceharbor::ConsoleViewer>().quit_requests()?;"));
+        assert!(console.contains("if quit.recv().is_ok() {\n                    handle.exit(0);"));
+    }
+}
+
+#[cfg(test)]
+mod window_icon_tests {
+    /// The mean hue in degrees of the saturated, visible pixels, from -180 to 180.
+    fn hue(rgba: &[u8]) -> f64 {
+        let (mut x, mut y) = (0.0, 0.0);
+        for pixel in rgba.as_chunks::<4>().0 {
+            let [r, g, b, a] = pixel.map(|v| f64::from(v) / 255.0);
+            let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+            if a < 0.5 || max - min < 0.2 {
+                continue;
+            }
+            let degrees = if max == r {
+                60.0 * ((g - b) / (max - min))
+            } else if max == g {
+                60.0 * ((b - r) / (max - min) + 2.0)
+            } else {
+                60.0 * ((r - g) / (max - min) + 4.0)
+            };
+            let weight = (max - min) * a;
+            x += weight * degrees.to_radians().cos();
+            y += weight * degrees.to_radians().sin();
+        }
+        assert!(x != 0.0 || y != 0.0, "the icon has colored pixels");
+        y.atan2(x).to_degrees()
+    }
+
+    #[test]
+    fn windows_show_the_icon_of_their_channel() {
+        // #116: tauri-codegen embedded the product ICO as every window's icon, so the
+        // development title bar, taskbar and Alt+Tab stayed blue.
+        let context = super::tauri_context();
+        let icon = context.default_window_icon().expect("windows have a default icon");
+        let hue = hue(icon.rgba());
+        if cfg!(feature = "development-channel") {
+            assert!(hue.abs() < 20.0, "development windows show the red icon, got hue {hue:.0}");
+        } else {
+            assert!((190.0..250.0).contains(&hue.rem_euclid(360.0)), "product windows show the blue icon, got hue {hue:.0}");
         }
     }
 }

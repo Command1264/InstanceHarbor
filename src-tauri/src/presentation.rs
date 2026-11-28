@@ -31,6 +31,10 @@ struct Preferences {
     console_title_overrides: BTreeMap<String, String>,
     #[serde(default, rename = "corePrefetch")]
     core_prefetch: bool,
+    /// Keep the GUI running with its window hidden after X, so the next open is instant (#56).
+    /// Off is left out of the file, so versions that reject unknown fields still read it.
+    #[serde(default, rename = "fastOpen", skip_serializing_if = "std::ops::Not::not")]
+    fast_open: bool,
     // No longer used: the Manager owns the tray and closing the window ends the GUI.
     // Kept so files from 1.0.0 still load and a rollback keeps the user's choice.
     // Omit the default so 1.0.0-rc2, which rejects unknown fields, can still read the file.
@@ -108,6 +112,7 @@ impl Default for Preferences {
             console_title_template: default_console_title(),
             console_title_overrides: BTreeMap::new(),
             core_prefetch: false,
+            fast_open: false,
             close_to_tray: default_close_to_tray(),
         }
     }
@@ -115,6 +120,16 @@ impl Default for Preferences {
 
 fn preferences_path(root: &Path) -> PathBuf {
     root.join("preferences.json")
+}
+
+/// Whether X only hides the GUI window. An unreadable file means the default, off.
+/// `root` may be spelled as the launcher gave it; the file is read through its canonical
+/// path, as every other command does.
+pub fn fast_open_enabled(root: &Path) -> bool {
+    fs::canonicalize(root)
+        .map_err(fail)
+        .and_then(|root| load_preferences(&root))
+        .is_ok_and(|preferences| preferences.fast_open)
 }
 
 pub(super) fn core_prefetch_enabled(root: &Path) -> Result<bool> {
@@ -325,9 +340,13 @@ pub(super) fn console_appearance(root: &Path, name: &str, run: &str) -> Result<(
     Ok((title, preferences.language))
 }
 
-pub(super) fn instance_metadata(row: &Instance, path: &Path) -> Value {
+pub(super) fn instance_metadata(root: &Path, row: &Instance, path: &Path) -> Value {
     let jar = core_artifact::jar(path, row);
-    let core = core_metadata(row, &jar, |sha| core_maintenance::trusted_profile(row, sha));
+    let mut core = core_metadata(row, &jar, |sha| core_maintenance::trusted_profile(row, sha));
+    // How many instances use the same shared core file (#62), counted by its names.
+    if let Some(users) = row.core_profile.as_ref().and_then(|profile| shared_core::users(root, &jar, &profile.sha256)) {
+        core["sharedUsers"] = json!(users);
+    }
     json!({"name":row.name,"java":path_format::display(&row.java),"port":row.port,"path":path_format::display(&path),"core":core,
         "managementDiscovered":row.management_discovered})
 }
@@ -357,13 +376,24 @@ fn core_metadata(row: &Instance, jar: &Path, trust: impl Fn(String) -> Option<Co
 }
 
 fn current_core(row: &Instance, jar: &Path, trust: impl Fn(String) -> Option<CoreProfile>) -> Value {
+    current_core_with(row, jar, trust, content_revision::file_revision)
+}
+
+fn current_core_with(
+    row: &Instance,
+    jar: &Path,
+    trust: impl Fn(String) -> Option<CoreProfile>,
+    digest: impl Fn(&Path) -> Result<String>,
+) -> Value {
     if no_redirect(jar).is_err() {
         return json!({"state":"unknown","reason":"CorePathUnverified"});
     }
     let identity = core_identity::read_identity(jar);
     let sha = match &identity {
-        Ok(Some(identity)) => core_hash(jar, &identity.directory_revision),
-        _ => content_revision::file_revision(jar),
+        Ok(Some(identity)) => core_hash(jar, &identity.directory_revision, &digest),
+        // Without a readable ZIP directory the file's size and Windows timestamps tell
+        // whether it changed; replacing or rewriting the JAR changes them.
+        _ => file_stamp(jar).and_then(|stamp| core_hash(jar, &stamp, &digest)),
     };
     let Ok(sha) = sha else {
         return json!({"state":"unknown","reason":"CoreUnreadable"});
@@ -386,26 +416,32 @@ fn current_core(row: &Instance, jar: &Path, trust: impl Fn(String) -> Option<Cor
     core
 }
 
-/// The SHA-256 of a core whose ZIP directory was read. The list refreshes every
-/// few seconds and a core is 40 to 90 MB, so the hash is kept while the file
-/// length and directory stay the same. The directory records every entry's CRC,
-/// so a changed entry changes it.
-fn core_hash(jar: &Path, directory_revision: &str) -> Result<String> {
+/// The size and the creation and last-write times of a file, as a cache key.
+fn file_stamp(path: &Path) -> Result<String> {
+    use std::os::windows::fs::MetadataExt;
+    let metadata = fs::metadata(path).map_err(fail)?;
+    Ok(format!("file:{}:{}:{}", metadata.file_size(), metadata.creation_time(), metadata.last_write_time()))
+}
+
+/// The SHA-256 of a core. The list refreshes every 1.5 s and a core is 40 to 90 MB,
+/// so the hash is kept while the file length and `revision` stay the same:
+/// the ZIP directory, which records every entry's CRC, or else `file_stamp`.
+fn core_hash(jar: &Path, revision: &str, digest: impl Fn(&Path) -> Result<String>) -> Result<String> {
     use std::{collections::HashMap, sync::Mutex};
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, String, String)>>> = OnceLock::new();
     let length = fs::metadata(jar).map_err(fail)?.len();
     let cache = CACHE.get_or_init(Default::default);
-    if let Some((saved_length, revision, sha)) = cache.lock().map_err(|_| "CoreHashCacheUnavailable")?.get(jar) {
-        if *saved_length == length && revision == directory_revision {
+    if let Some((saved_length, saved, sha)) = cache.lock().map_err(|_| "CoreHashCacheUnavailable")?.get(jar) {
+        if *saved_length == length && saved == revision {
             return Ok(sha.clone());
         }
     }
-    let sha = content_revision::file_revision(jar)?;
+    let sha = digest(jar)?;
     let mut cache = cache.lock().map_err(|_| "CoreHashCacheUnavailable")?;
     if cache.len() >= 64 && !cache.contains_key(jar) {
         cache.clear();
     }
-    cache.insert(jar.to_path_buf(), (length, directory_revision.to_owned(), sha.clone()));
+    cache.insert(jar.to_path_buf(), (length, revision.to_owned(), sha.clone()));
     Ok(sha)
 }
 
@@ -547,6 +583,9 @@ fn save_preferences(root: &Path, raw: &str, expected: Option<&str>) -> Result<Va
     }
     if input.get("corePrefetch").is_none() {
         value.core_prefetch = previous.core_prefetch;
+    }
+    if input.get("fastOpen").is_none() {
+        value.fast_open = previous.fast_open;
     }
     if input.get("closeToTray").is_none() {
         value.close_to_tray = previous.close_to_tray;
@@ -1606,7 +1645,14 @@ mod tests {
         assert!(!chinese_interface(DisplayLanguage::English));
         let root = std::env::temp_dir().join(format!("ih-console-title-{}-{}", std::process::id(), clock()));
         fs::create_dir(&root).unwrap();
-        assert!(console_window_title(&root, "lobby").contains("關閉此視窗會停止伺服器"));
+        // With no saved preference the title follows the Windows display language, which is
+        // English on the CI runners (#122).
+        let closing = if chinese_interface(DisplayLanguage::default()) {
+            "關閉此視窗會停止伺服器"
+        } else {
+            "closing this window stops the server"
+        };
+        assert!(console_window_title(&root, "lobby").contains(closing));
         fs::remove_dir(&root).unwrap();
     }
 
@@ -1626,6 +1672,33 @@ mod tests {
         save_preferences(&root, r#"{"theme":"dark","pins":[],"closeToTray":false}"#, None).unwrap();
         save_preferences(&root, r#"{"theme":"light","pins":[]}"#, None).unwrap();
         assert!(!stored(&root));
+        fs::remove_file(preferences_path(&root)).unwrap();
+        fs::remove_dir(&fixture).unwrap();
+    }
+
+    #[test]
+    fn fast_open_is_off_by_default_written_only_when_on_and_kept_by_other_saves() {
+        let fixture = std::env::temp_dir().join(format!("ih-fast-open-{}-{}", std::process::id(), clock()));
+        fs::create_dir(&fixture).unwrap();
+        let root = fs::canonicalize(&fixture).unwrap();
+        assert!(!load_preferences(&root).unwrap().fast_open);
+        assert!(!fast_open_enabled(&root));
+
+        // Off stays out of the file, so older versions that reject unknown fields still read it.
+        save_preferences(&root, r#"{"theme":"dark","pins":[]}"#, None).unwrap();
+        assert!(!fs::read_to_string(preferences_path(&root)).unwrap().contains("fastOpen"));
+
+        save_preferences(&root, r#"{"theme":"dark","pins":[],"fastOpen":true}"#, None).unwrap();
+        assert!(fast_open_enabled(&root));
+        // The GUI passes IH_WORKSPACE as the launcher spelled it, not the canonical path.
+        assert_ne!(fixture, root);
+        assert!(fast_open_enabled(&fixture));
+        // A save from another settings tab leaves it on.
+        save_preferences(&root, r#"{"theme":"light","pins":[]}"#, None).unwrap();
+        assert!(fast_open_enabled(&root));
+        save_preferences(&root, r#"{"theme":"light","pins":[],"fastOpen":false}"#, None).unwrap();
+        assert!(!fast_open_enabled(&root));
+        assert!(!fs::read_to_string(preferences_path(&root)).unwrap().contains("fastOpen"));
         fs::remove_file(preferences_path(&root)).unwrap();
         fs::remove_dir(&fixture).unwrap();
     }
@@ -1854,6 +1927,28 @@ mod tests {
         let old_paper = core_row(Some(core_profile("PAPER", "1.14.4", "245", sha.clone())));
         let saved = core_metadata(&old_paper, &jar, |hash| core_maintenance::trusted_profile(&old_paper, hash));
         assert_eq!(known(&saved), ("PAPER", "1.14.4", "245"));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    // #118: the GUI reads the list every 1.5 s through the Manager's only pipe thread. A
+    // core without a readable identity (Velocity, vanilla, ZIP64) was hashed in full on
+    // every read, 40 to 90 MB each time.
+    #[test]
+    fn list_core_hashes_an_unidentified_jar_once_until_the_file_changes() {
+        let (folder, jar) = core_fixture(b"core without a readable identity");
+        let row = core_row(None);
+        let hashed = std::cell::Cell::new(0);
+        let digest = |path: &Path| {
+            hashed.set(hashed.get() + 1);
+            content_revision::file_revision(path)
+        };
+        let first = current_core_with(&row, &jar, |_| None, digest);
+        let second = current_core_with(&row, &jar, |_| None, digest);
+        assert_eq!(first, second);
+        assert_eq!(hashed.get(), 1, "an unchanged core is hashed once");
+        fs::write(&jar, b"core without a readable identity, replaced").unwrap();
+        current_core_with(&row, &jar, |_| None, digest);
+        assert_eq!(hashed.get(), 2, "a changed core is hashed again");
         fs::remove_dir_all(&folder).unwrap();
     }
 

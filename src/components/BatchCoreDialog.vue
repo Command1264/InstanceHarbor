@@ -2,6 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { isMessageId, useAppLanguage, type MessageId } from '../i18n'
 import { canCancelCoreBatchItem, manage, rawError, type CoreBatch, type CoreSource, type Instance, type InstanceMeta } from '../manager'
+import { batchTarget, batchUpdateMessage, hasBatchCandidate } from '../core-batch'
+import CoreUpdateProgressBar from './CoreUpdateProgressBar.vue'
 import OperationButton from './OperationButton.vue'
 import OverlayScroll from './OverlayScroll.vue'
 
@@ -51,6 +53,9 @@ const scopeTooLarge = computed(() => scope.value.length > maximumTargets)
 const total = computed(() => resultBatch.value?.items.length ?? scope.value.length)
 const processed = computed(() => resultBatch.value?.items.filter(item => item.phase !== 'Sending' && !canCancelCoreBatchItem(item)).length ?? 0)
 const canCancel = computed(() => resultBatch.value?.items.some(canCancelCoreBatchItem) ?? false)
+// The item the Manager works on now, with the step it reported (#60).
+const working = computed(() => phase.value === 'running'
+  ? resultBatch.value?.items.find(item => item.phase === 'Preparing' || item.phase === 'Sending') : undefined)
 const cancelling = computed(() => !!requestId.value && props.cancelling === requestId.value)
 const formattedCount = (value: number) => new Intl.NumberFormat(locale.value).format(value)
 
@@ -60,7 +65,7 @@ function identityOf(name: string) {
   return JSON.stringify([instance?.state, instance?.run?.id, instance?.port, meta?.path, meta?.java, meta?.core, props.blockedNames.has(name)])
 }
 function sourceIdentity(source?: CoreSource) {
-  return JSON.stringify([source?.sha256, source?.candidate?.sha256, source?.registrationRevision])
+  return JSON.stringify([source?.sha256, source?.candidate?.sha256, source?.candidate?.md5, source?.registrationRevision])
 }
 function sourceMessage(source?: CoreSource, fallback: MessageId = 'core.batch.checkFailed'): MessageId {
   if (source?.status === 'NoStableBuild') return 'core.source.noStableBuild'
@@ -119,9 +124,11 @@ async function check() {
       if (!source) return { name, result: 'core.batch.checkFailed' }
       if (source.status === 'Current') return { name, result: 'core.source.current' }
       if (!source.candidate || !source.sha256) return { name, result: sourceMessage(source) }
+      // A Purpur candidate is named by its official MD5 until it is downloaded (#113).
+      if (!hasBatchCandidate(source)) return { name, result: sourceMessage(source) }
       if (instanceByName.value.get(name)?.state !== 'Stopped') return { name, result: 'core.batch.notStopped' }
       if (props.blockedNames.has(name)) return { name, result: 'core.batch.operationPending' }
-      return { name, source, result: 'core.batch.updateTo' }
+      return { name, source, result: batchUpdateMessage(source) }
     })
     phase.value = 'ready'
   } catch {
@@ -138,10 +145,7 @@ async function apply() {
   phase.value = 'submitting'
   error.value = undefined
   requestId.value ||= crypto.randomUUID()
-  const targets = ready.value.map(({name,source}) => ({
-    name, currentSha256: source.sha256, candidateSha256: source.candidate?.sha256,
-    registrationRevision: source.registrationRevision,
-  }))
+  const targets = ready.value.map(({name,source}) => batchTarget(name, source))
   try {
     const batch = await manage<CoreBatch>(['core-batch-submit', requestId.value, JSON.stringify(targets)])
     const observed = resultBatch.value?.id === batch.id ? resultBatch.value : undefined
@@ -190,6 +194,8 @@ defineExpose({ open })
     <template v-if="resultBatch">
       <p role="status">{{ t('core.batch.progress', { finished: formattedCount(processed), total: formattedCount(total) }) }}</p>
       <progress v-if="phase === 'running'" :value="processed" :max="total" :aria-label="t('core.batch.heading')"></progress>
+      <CoreUpdateProgressBar v-if="working" :progress="working.progress" :reused="working.reused" :prefix="working.name"
+        :fallback="working.phase === 'Sending' ? 'core.batch.Sending' : 'core.batch.Preparing'" />
       <p v-if="canCancel" id="batch-core-cancel-help" class="hint">{{ t('core.batch.cancelHelp') }}</p>
       <dl class="import-preview" :aria-label="t('core.batch.results')">
         <template v-for="item in resultBatch.items" :key="item.name">
@@ -208,7 +214,10 @@ defineExpose({ open })
     <dl v-else-if="report.length" class="import-preview" :aria-label="t('core.batch.results')">
       <template v-for="row in report" :key="row.name">
         <dt><bdi translate="no">{{ row.name }}</bdi></dt>
-        <dd>{{ t(row.result, { build: row.source?.candidate?.build ?? '' }) }}</dd>
+        <dd>
+          {{ t(row.result, { build: row.source?.candidate?.build ?? '' }) }}
+          <span v-if="row.source?.renameTo" class="hint">{{ t('components.coreMaintenance.renameTo', { name: row.source.renameTo }) }}</span>
+        </dd>
       </template>
     </dl>
     <p v-if="requestId && cancelFailure === requestId" class="form-error" role="alert">{{ t('core.batch.cancelFailed') }}</p>

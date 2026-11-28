@@ -10,12 +10,25 @@ mod content_revision;
 mod deferred_settings;
 #[path = "core_maintenance.rs"]
 mod core_maintenance;
+pub use core_maintenance::CoreUpdatePhase;
 #[path = "compatibility_probe.rs"]
 mod compatibility_probe;
 #[path = "prepare.rs"]
 mod prepare;
+#[path = "app_update.rs"]
+mod app_update;
+#[path = "cache_cleanup.rs"]
+mod cache_cleanup;
+pub use cache_cleanup::clear_scheduled_webview;
+pub use presentation::fast_open_enabled;
 #[path = "creation.rs"]
 mod creation;
+#[path = "creation_defaults.rs"]
+mod creation_defaults;
+#[path = "server_groups.rs"]
+mod server_groups;
+#[path = "settings_profiles.rs"]
+mod settings_profiles;
 pub use creation::CreationPhase;
 #[path = "prepare_diagnostics.rs"]
 mod prepare_diagnostics;
@@ -41,6 +54,8 @@ mod auto_restart;
 mod core_source;
 #[path = "core_prefetch.rs"]
 mod core_prefetch;
+#[path = "shared_core.rs"]
+mod shared_core;
 #[path = "agent_rebuild.rs"]
 mod agent_rebuild;
 #[path = "core_identity.rs"]
@@ -1137,7 +1152,7 @@ fn checked_import_inner(
     if !core.is_file() {
         return Err("MissingCoreArtifact".into());
     }
-    core_artifact::assert_unused(&core)?;
+    core_artifact::assert_unused(root, &core)?;
     let velocity = if proxy {
         Some(core_artifact::identify(&core)?
             .profile
@@ -1321,10 +1336,10 @@ fn provision(root: &Path, arguments: &[String]) -> Result<Value> {
         let stage = root.join("staging").join(request);
         fs::create_dir(&stage).map_err(fail)?;
         let staged_core = stage.join("server.jar");
-        fs::copy(core, &staged_core).map_err(fail)?;
-        if content_revision::file_revision(&staged_core)? != profile.sha256 {
-            return Err("CoreArtifactChanged".into());
-        }
+        // A new instance names the shared core of its SHA-256 (#62).
+        shared_core::place(root, &core, &profile.sha256, &staged_core).map_err(|error| {
+            if error == "CoreArtifactHashMismatch" { "CoreArtifactChanged".to_owned() } else { error }
+        })?;
         if let Some(mojang) = mojang {
             fs::create_dir(stage.join("cache")).map_err(fail)?;
             let output = stage.join("cache").join(format!("mojang_{}.jar", profile.minecraft));
@@ -1529,8 +1544,6 @@ struct StartPlan {
     config: Instance,
     executable: PathBuf,
     yaml_preflight: Option<Value>,
-    recovery_lock: File,
-    recovery_pin: Option<host_recovery::Pin>,
 }
 
 fn plan_start(root: &Path, config: &Instance) -> Result<StartPlan> {
@@ -1583,23 +1596,17 @@ fn plan_start(root: &Path, config: &Instance) -> Result<StartPlan> {
         None
     };
     drop(runtime_lease);
-    let recovery_lock = command_lock(root, "recovery-key.lock", true)?;
-    recovery_lock.try_lock_shared().map_err(|_| "ManagerBusy".to_owned())?;
-    let recovery_pin = if let Some(key) = recovery_keys::current(root, &recovery_workspace_id(root)?)? {
-        let manager = resident_manager::initial_host_manager(root)?;
-        Some(host_recovery::Pin { key, manager })
-    } else { None };
+    // New runs are never pinned to a recovery key (#96). A Host started by an
+    // earlier build still reads its recovery-pin.json in host().
     Ok(StartPlan {
         config: refreshed,
         executable,
         yaml_preflight,
-        recovery_lock,
-        recovery_pin,
     })
 }
 
 fn launch_start(root: &Path, plan: StartPlan, attempt: u8, console_window: bool) -> Result<Value> {
-    let StartPlan { config, executable, yaml_preflight, recovery_lock, recovery_pin } = plan;
+    let StartPlan { config, executable, yaml_preflight } = plan;
     let config = &config;
     let run = format!("{}-{}", std::process::id(), clock());
     let folder = root.join("runs").join(&config.name);
@@ -1614,10 +1621,6 @@ fn launch_start(root: &Path, plan: StartPlan, attempt: u8, console_window: bool)
     if config.java.as_os_str().is_empty() {
         save(&folder.join("launch-java.json"), &executable)?;
     }
-    if let Some(pin) = recovery_pin {
-        save(&folder.join(host_recovery::PIN_FILE), &pin)?;
-    }
-    drop(recovery_lock);
     if attempt > 0 {
         save(&folder.join("auto-restart-attempt.json"), &attempt)?;
     } else if console_window {
@@ -1862,63 +1865,6 @@ fn mark_host_phase(path: &Path) {
     }
 }
 
-fn verified_launch_jar(root: &Path, config: &Instance, local: &Path) -> Result<(PathBuf, Option<File>)> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let local = core_artifact::jar(local, config);
-    let _requested = match fs::symlink_metadata(root.join("shared-core.enabled")) {
-        Ok(_) => { no_redirect(&root.join("shared-core.enabled"))?; true }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((local, None)),
-        Err(error) => return Err(fail(error)),
-    };
-    let profile = core_maintenance::trusted_profile(config, content_revision::file_revision(&local)?)
-        .ok_or("SharedCoreUnknown")?;
-    if !matches!(profile.family.as_str(), "PAPER" | "FOLIA") {
-        return Err("SharedCoreUnsupported".into());
-    }
-    let home = root.join("shared-core");
-    if !home.is_dir() {
-        match fs::create_dir(&home) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(fail(error)),
-        }
-    }
-    let home = child_directory(root, "shared-core")?;
-    let jar = home.join(format!("{}.jar", profile.sha256));
-    if !jar.exists() {
-        let _publisher = command_lock(root, "shared-core.lock", false)?;
-        if !jar.exists() {
-            let stage = home.join(format!("stage-{}-{}.tmp", std::process::id(), clock()));
-            let copied = (|| {
-                let mut out = File::create_new(&stage).map_err(fail)?;
-                io::copy(&mut File::open(&local).map_err(fail)?, &mut out).map_err(fail)?;
-                out.sync_all().map_err(fail)?;
-                drop(out);
-                if content_revision::file_revision(&stage)? != profile.sha256 {
-                    return Err("CoreArtifactChanged".into());
-                }
-                fs::rename(&stage, &jar).map_err(fail)
-            })();
-            if copied.is_err() && stage.is_file() {
-                fs::remove_file(stage).map_err(fail)?;
-            }
-            copied?;
-        }
-    }
-    no_redirect(&jar)?;
-    // Deny writes and removal while Java is reading this published revision.
-    let guard = OpenOptions::new().read(true).share_mode(1).open(&jar).map_err(fail)?;
-    if content_revision::file_revision(&jar)? != profile.sha256 {
-        return Err("SharedCoreDigestMismatch".into());
-    }
-    if let Some(expected) = &config.core_profile {
-        if expected.sha256 != profile.sha256 {
-            return Err("CoreArtifactChanged".into());
-        }
-    }
-    Ok((jar, Some(guard)))
-}
-
 fn claim_runtime_directory(path: &Path) -> Result<std::os::windows::io::OwnedHandle> {
     let identity = path.to_string_lossy().to_lowercase();
     let digest = content_revision::revision(identity.as_bytes())?;
@@ -1949,11 +1895,10 @@ fn host(root: &Path, config: &Instance, run_id: &str) -> Result<Value> {
     if let Some(profile) = velocity {
         validate_velocity_launch(&path, profile, config)?;
     }
-    let (jar, _artifact_guard) = if velocity.is_some() {
-        (core_artifact::jar(&path, config), None)
-    } else {
-        verified_launch_jar(root, config, &path)?
-    };
+    // Java reads the core while names may still be removed, for example when
+    // a stopped instance that shares this core is updated (#62).
+    let jar = core_artifact::jar(&path, config);
+    let _artifact_guard = shared_core::open_for_launch(&jar, config.core_profile.as_ref().map(|profile| profile.sha256.as_str()))?;
     let stop_command = if velocity.is_some() { "shutdown" } else { "stop" };
     let mut first_plan = world_live::first_ready::pending(&path, config)?;
     let mut queued_world = match world_live::queued::has_queued(root, &config.name, run_id) {
@@ -2479,6 +2424,7 @@ fn lifecycle(
 
 fn jobs(root: &Path) -> Result<Value> {
     let mut rows = batch_import::activity(root)?;
+    rows.extend(settings_profiles::activity(root)?);
     for entry in fs::read_dir(root.join("jobs")).map_err(fail)? {
         let path = entry.map_err(fail)?.path();
         if path.extension().is_none_or(|extension| extension != "json") {
@@ -2624,10 +2570,25 @@ pub fn dispatch(arguments: &[String]) -> Result<Value> {
     dispatch_with_creation_progress(arguments, &|_| {})
 }
 
-
 pub fn dispatch_with_creation_progress(
     arguments: &[String],
     progress: &dyn Fn(CreationPhase),
+) -> Result<Value> {
+    dispatch_with_progress(arguments, progress, &core_maintenance::no_progress)
+}
+
+/// Runs a core install or restore and reports its steps to `progress` (#60).
+pub fn dispatch_with_core_progress(
+    arguments: &[String],
+    progress: &dyn Fn(CoreUpdatePhase),
+) -> Result<Value> {
+    dispatch_with_progress(arguments, &|_| {}, progress)
+}
+
+fn dispatch_with_progress(
+    arguments: &[String],
+    progress: &dyn Fn(CreationPhase),
+    core_progress: &dyn Fn(CoreUpdatePhase),
 ) -> Result<Value> {
     let [workspace, verb, args @ ..] = arguments else {
         return Err("Usage: ihctl WORKSPACE ACTION ...".into());
@@ -2663,6 +2624,18 @@ pub fn dispatch_with_creation_progress(
         return Err("UnsupportedWorkspace".into());
     }
     if let Some(result) = global_java::dispatch(&root, verb, args) {
+        return result;
+    }
+    if let Some(result) = creation_defaults::dispatch(&root, verb, args) {
+        return result;
+    }
+    if let Some(result) = server_groups::dispatch(&root, verb, args) {
+        return result;
+    }
+    if let Some(result) = app_update::dispatch(&root, verb, args) {
+        return result;
+    }
+    if let Some(result) = cache_cleanup::dispatch(&root, verb, args) {
         return result;
     }
     if let Some(result) = test_admins::dispatch(&root, verb, args) {
@@ -2725,7 +2698,18 @@ pub fn dispatch_with_creation_progress(
     }
     if verb == "core-install-latest" {
         let [name, request, current, candidate] = args else { return Err("InvalidCoreArguments".into()); };
-        return core_source::install_latest(&root, name, request, current, candidate);
+        return core_source::install_latest(&root, name, request, current, candidate, core_progress);
+    }
+    if verb == "core-velocity-versions" {
+        let [name] = args else { return Err("InvalidCoreArguments".into()); };
+        return core_source::velocity_versions(&root, name);
+    }
+    if verb == "core-velocity-target" {
+        let [name, version] = args else { return Err("InvalidCoreArguments".into()); };
+        return core_source::velocity_target(&root, name, version);
+    }
+    if verb == "core-install-version" {
+        return core_source::install_version(&root, args, core_progress);
     }
     if verb == "core-catalog-versions" {
         let [family] = args else { return Err("InvalidCoreArguments".into()); };
@@ -2746,6 +2730,10 @@ pub fn dispatch_with_creation_progress(
         return core_source::create_download(&root, args);
     }
     if let Some(result) = test_permissions::dispatch(verb) {
+        return result;
+    }
+    // Settings profiles (#36) take the instance writer lock per server while applying.
+    if let Some(result) = settings_profiles::dispatch(&root, verb, args) {
         return result;
     }
     if let Some(result) = world_live::dispatch(&root, verb, args) {
@@ -2915,7 +2903,7 @@ pub fn dispatch_with_creation_progress(
             }
         }
     }
-    if let Some(result) = core_maintenance::dispatch(&root, verb, args) {
+    if let Some(result) = core_maintenance::dispatch_with_progress(&root, verb, args, core_progress) {
         return result;
     }
     if let Some(result) = server_removal::dispatch(&root, verb, args) {

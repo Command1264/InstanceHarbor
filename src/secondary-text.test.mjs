@@ -14,6 +14,10 @@ const ALLOWED_ALWAYS_VISIBLE = [
   "SettingsPage.vue: {{ t('settingsPage.worldApplyNotice') }}",
   "SettingsPage.vue: {{ t('settingsPage.yamlChangedFiles') }}",
   "SettingsPage.vue: {{ t('settingsPage.scanHelp') }}",
+  // Saving a new default must not suggest that existing servers move.
+  "SettingsPage.vue: {{ t('settingsPage.creationParentHelp') }}",
+  // Fast open trades memory for speed (#56); the measured cost must be seen before turning it on.
+  "SettingsPage.vue: {{ t('appearance.fastOpenHint') }}",
   "App.vue: {{ selectedLog?.path ?? logs?.path ?? t('app.logs.noPath') }}",
   // Starting in a console window needs this consequence stated before the user decides.
   "App.vue: {{ t('console.confirm.warning') }}",
@@ -23,6 +27,8 @@ const ALLOWED_ALWAYS_VISIBLE = [
   "App.vue: {{ t('app.remove.nukeWarning') }}",
   // The exact folder that deleting server data moves to the Recycle Bin.
   "App.vue: {{ t('app.remove.folder',{path:removeMeta?.path?displayPath(removeMeta.path,visiblePreferences.pathSeparator):'--'}) }}",
+  // Installing waits for running servers (#61, #65); the user needs that before confirming.
+  "components/AppUpdatePanel.vue: {{ t('components.update.installServers') }}",
   "components/DisplayPreferencesFields.vue: {{ t('appearance.preview') }} · {{ formatDisplayTime(sampleTime, locale, timeFormat) }}",
   "components/InstanceDiagnosticsPanel.vue: {{ t('diagnostics.jarHelp') }}",
   "components/InstanceDiagnosticsPanel.vue: {{ t('diagnostics.source', { source: sourceText(signal.source) }) }}",
@@ -30,6 +36,8 @@ const ALLOWED_ALWAYS_VISIBLE = [
   // Existing instances are never granted automatically; the manual steps must stay visible.
   "components/TestAdminFields.vue: {{ t('components.testAdmins.existingHelp') }}",
   "components/ManagementFolderDialog.vue: {{ t('management.summary', { selected: selectedCount, excluded: excluded.length, blocked: pendingRows.length, }) }}",
+  // Applying a settings profile copies settings once; the user needs that before choosing (#36).
+  "components/SettingsProfileDialog.vue: {{ t('profiles.applyHint') }}",
   "components/WorldLiveControls.vue: {{ t('components.worldTime.unsupportedHelp') }} {{ t('components.worldTime.notReadyHelp') }} {{ t('components.worldTime.readyHelp') }}",
 ]
 

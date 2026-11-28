@@ -1,0 +1,167 @@
+# Builds the release ZIP and Setup of Windows x64 and Windows ARM64 with the real license
+# notices, checks and installs each one, and keeps them as workflow artifacts so that every
+# release file comes from the same commit. It publishes nothing: no tag, no release, no signing.
+# The maintainer downloads the artifacts and attaches them to the GitHub Release.
+# docs/windows-distribution-licenses.md ("Build a distribution") lists the same steps.
+name: Release packages
+
+on:
+  push:
+    branches: ['release/**']
+  # A pull request that changes how the release files are made runs it too, so the change is
+  # proven before it reaches a release branch.
+  pull_request:
+    branches: [develop]
+    paths:
+      - .github/workflows/release-packages.yml
+      - packaging/verify-ci-package.ps1
+      - packaging/prepare-windows-notices.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Same as ci.yml.
+  NODE_VERSION: 24.22.3
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch: x64
+          - name: Windows ARM64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      # Same pinned toolchain as ci.yml.
+      RUSTUP_TOOLCHAIN: 1.100.0-${{ matrix.target }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up Rust
+        # rust-docs carries the Rust license texts that THIRD-PARTY-NOTICES.txt includes.
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $arch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+            $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+            Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/$arch-pc-windows-msvc/rustup-init.exe" -OutFile $installer
+            & $installer -y --default-toolchain none --profile minimal --no-modify-path
+            if ($LASTEXITCODE -ne 0) { throw "rustup-init failed with exit code $LASTEXITCODE" }
+            $bin = Join-Path $env:USERPROFILE '.cargo\bin'
+            $bin >> $env:GITHUB_PATH
+            $env:PATH = "$bin;$env:PATH"
+          }
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rust-docs --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install failed with exit code $LASTEXITCODE" }
+          $hostLine = rustc -vV | Select-String '^host: '
+          if ("$hostLine" -ne "host: ${{ matrix.target }}") { throw "Expected a ${{ matrix.target }} host toolchain, got '$hostLine'." }
+          $docs = Join-Path (rustc --print sysroot) 'share/doc/rust'
+          if (-not (Test-Path -LiteralPath (Join-Path $docs 'COPYRIGHT-library.html'))) { throw "The Rust license texts are missing from $docs." }
+          "IH_RUST_DOCS=$docs" >> $env:GITHUB_ENV
+
+      - name: Check Python
+        # packaging/prepare-windows-notices.py needs tomllib (Python 3.11 or newer).
+        run: |
+          $python = Get-Command python -ErrorAction SilentlyContinue
+          if (-not $python) { throw 'Python is not on this runner.' }
+          python -c "import sys; assert sys.version_info >= (3, 11), sys.version; print(sys.version)"
+          if ($LASTEXITCODE -ne 0) { throw 'Python 3.11 or newer is required.' }
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Download the pinned NSIS 3.13, ConPTY package and Windows Terminal ZIP
+        # Each is checked against its pinned SHA-256 before use.
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'package-tools'
+          New-Item -ItemType Directory -Path $tools | Out-Null
+          function Get-Pinned([string]$Url, [string]$Path, [string]$Sha256) {
+            curl.exe --fail --silent --show-error --location --retry 3 --output $Path $Url
+            if ($LASTEXITCODE -ne 0) { throw "Download failed ($LASTEXITCODE): $Url" }
+            $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+            if ($actual -ne $Sha256) { throw "SHA-256 mismatch for $Url`: $actual" }
+          }
+          $installer = Join-Path $tools 'nsis-3.13-setup.exe'
+          Get-Pinned 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13-setup.exe' $installer 'db9a1038bbc0e53fef24f423fd609979bd578e942f1be1198db186d1c42652a3'
+          $nsis = Join-Path $tools 'nsis'
+          $run = Start-Process -FilePath $installer -ArgumentList '/S', "/D=$nsis" -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "The NSIS installer exited with $($run.ExitCode)." }
+          $makensis = Join-Path $nsis 'makensis.exe'
+          $nsisVersion = (& $makensis /VERSION | Out-String).Trim()
+          if ($nsisVersion -ne 'v3.13') { throw "Expected NSIS v3.13, got '$nsisVersion'." }
+          $copying = Join-Path $nsis 'COPYING'
+          if (-not (Test-Path -LiteralPath $copying -PathType Leaf)) { throw "NSIS COPYING is missing: $copying" }
+          $record = Get-Content -Raw packaging/console-runtime.json | ConvertFrom-Json
+          $conpty = Join-Path $tools ([IO.Path]::GetFileName($record.source.url))
+          Get-Pinned $record.source.url $conpty $record.source.sha256
+          # The x64 ZIP is the notice source for both architectures (docs/windows-distribution-licenses.md).
+          $terminal = Join-Path $tools 'Microsoft.WindowsTerminal_1.25.2733.0_x64.zip'
+          Get-Pinned 'https://github.com/microsoft/terminal/releases/download/v1.25.2733.0/Microsoft.WindowsTerminal_1.25.2733.0_x64.zip' $terminal 'bf3ef2012f6c44d8340a4c58125acc9498d19b580f9890dc043cdf831852e796'
+          "IH_CI_MAKENSIS=$makensis" >> $env:GITHUB_ENV
+          "IH_CI_NSIS_COPYING=$copying" >> $env:GITHUB_ENV
+          "IH_CI_CONPTY=$conpty" >> $env:GITHUB_ENV
+          "IH_CI_TERMINAL_ZIP=$terminal" >> $env:GITHUB_ENV
+
+      - name: Setup decision tests (NSIS)
+        run: ./tests/verify-windows-setup-version.ps1 -Compiler $env:IH_CI_MAKENSIS
+
+      - name: License notices for ${{ matrix.arch }}
+        # The generator reads the original MPL crate archives from Cargo's registry cache.
+        run: |
+          Push-Location src-tauri
+          try { cargo fetch --locked --target ${{ matrix.target }} } finally { Pop-Location }
+          if ($LASTEXITCODE -ne 0) { throw "cargo fetch failed with exit code $LASTEXITCODE" }
+          $notices = Join-Path $env:RUNNER_TEMP 'notices'
+          python packaging/prepare-windows-notices.py --output $notices --nsis-copying $env:IH_CI_NSIS_COPYING --terminal-zip $env:IH_CI_TERMINAL_ZIP --rust-docs $env:IH_RUST_DOCS --target ${{ matrix.target }}
+          if ($LASTEXITCODE -ne 0) { throw "prepare-windows-notices.py failed with exit code $LASTEXITCODE" }
+          "IH_CI_NOTICES=$notices" >> $env:GITHUB_ENV
+
+      - name: Release ZIP and Setup for ${{ matrix.arch }} (built, checked, installed)
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'package'
+          $result = ./packaging/verify-ci-package.ps1 -Architecture ${{ matrix.arch }} -ConsoleRuntimePackage $env:IH_CI_CONPTY -Compiler $env:IH_CI_MAKENSIS -Output $output -NoticeDirectory $env:IH_CI_NOTICES -Install
+          $result | Format-List | Out-String | Write-Host
+          $files = Join-Path $env:RUNNER_TEMP 'release-files'
+          New-Item -ItemType Directory -Path $files | Out-Null
+          Copy-Item -LiteralPath $result.zip, $result.setup -Destination $files
+          Get-ChildItem -LiteralPath $files | ForEach-Object {
+            '{0}  {1} bytes  SHA-256 {2}' -f $_.Name, $_.Length, (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+          } | Tee-Object -Variable summary | Write-Host
+          "### ${{ matrix.name }}`n``````n$($summary -join "`n")`n``````" >> $env:GITHUB_STEP_SUMMARY
+          "IH_CI_RELEASE_FILES=$files" >> $env:GITHUB_ENV
+
+      - name: Keep the release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: InstanceHarbor-windows-${{ matrix.arch }}
+          path: ${{ env.IH_CI_RELEASE_FILES }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

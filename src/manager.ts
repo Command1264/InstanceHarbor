@@ -3,6 +3,7 @@ import { tr, type LanguagePreference, type MessageId, type TimeFormat } from './
 import type { SelectionColorPreference } from './theme'
 import type { ConsoleChoice } from './console-tier.ts'
 import { javaStartErrorId } from './java-start-error.ts'
+import type { CoreUpdateProgress } from './core-progress.ts'
 import type { RegistryIssue, StateIssue } from './registry-issues.ts'
 export { consoleFallbackReason, consoleSummary, type ConsoleChoice, type ConsolePlan } from './console-tier.ts'
 
@@ -23,9 +24,9 @@ export interface Instance {
   stateIssue?: StateIssue
   run?: { id: string; java: { pid: number }; host: { pid: number } }
 }
-export interface CoreIdentity { state: 'known' | 'unknown'; family?: string; minecraft?: string; build?: string; label?: string; reason?: string; unverified?: boolean; offline?: boolean }
+export interface CoreIdentity { state: 'known' | 'unknown'; family?: string; minecraft?: string; build?: string; label?: string; reason?: string; unverified?: boolean; offline?: boolean; /** #62: instances naming the same shared core file. */ sharedUsers?: number }
 export interface InstanceMeta { name: string; java: string; port: number; path: string; core?: CoreIdentity; managementDiscovered?: boolean }
-export interface Preferences { theme: 'system' | 'light' | 'dark'; pins: string[]; selectionColor?: SelectionColorPreference; selectionOpacity?: number; language?: LanguagePreference; pathSeparator?: 'forward' | 'native'; timeFormat?: TimeFormat; consoleTitleTemplate?: string; consoleTitleOverrides?: Record<string,string>; corePrefetch?: boolean }
+export interface Preferences { theme: 'system' | 'light' | 'dark'; pins: string[]; selectionColor?: SelectionColorPreference; selectionOpacity?: number; language?: LanguagePreference; pathSeparator?: 'forward' | 'native'; timeFormat?: TimeFormat; consoleTitleTemplate?: string; consoleTitleOverrides?: Record<string,string>; corePrefetch?: boolean; fastOpen?: boolean }
 export interface PreferencesSnapshot { preferences: Preferences; revision: string }
 export type { RegistryIssue } from './registry-issues.ts'
 export interface InstanceSnapshot extends Omit<Presentation, 'preferences'> { rows: Instance[]; issues: RegistryIssue[] }
@@ -53,7 +54,7 @@ export interface CoreBatch {
   action: 'core-batch-install'
   createdAt: number
   state: 'Running' | 'Completed' | 'CompletedWithIssues'
-  items: { name: string; phase: CoreBatchPhase; reason: string | null }[]
+  items: { name: string; phase: CoreBatchPhase; reason: string | null; progress?: CoreUpdateProgress; reused?: boolean }[]
 }
 export function canCancelCoreBatchItem(item: CoreBatch['items'][number]): boolean {
   return item.phase === 'Queued' || item.phase === 'Preparing'
@@ -107,6 +108,17 @@ export async function confirmCreation(work: string, draft: string, onProgress: (
   }
 }
 
+/** A core install or restore that reports each step to `onProgress` (#60). */
+export async function manageCoreWithProgress<T>(arguments_: string[], onProgress: (update: CoreUpdateProgress) => void): Promise<T> {
+  if (!nativeBridge) throw new Error(tr('manager.error.noNativeBridge'))
+  const progress = new Channel<CoreUpdateProgress>(onProgress)
+  try {
+    return await invoke<T>('core_maintenance_with_progress', { arguments: arguments_, progress })
+  } finally {
+    progress.onmessage = () => {}
+  }
+}
+
 export function manage<T>(arguments_: string[],origin:'manual'|'background'='manual'): Promise<T> {
   if (!nativeBridge) return Promise.reject(new Error(tr('manager.error.noNativeBridge')))
   return invoke<T>('manage', { arguments: arguments_,origin })
@@ -135,6 +147,7 @@ const actionMessageIds: Record<string, MessageId> = {
   'remove-management': 'manager.action.removeManagement',
   'delete-server': 'manager.action.deleteServer',
   adopt: 'manager.action.adopt',
+  'settings-profile-apply': 'manager.action.settingsProfileApply',
 }
 export function actionName(action: string) { return Object.hasOwn(actionMessageIds, action) ? tr(actionMessageIds[action]) : action }
 export function canStop(row?: Instance) { return !!row?.run && ['Listening', 'Starting'].includes(row.state) }
@@ -253,6 +266,21 @@ export function errorText(error: unknown) {
   if (raw.includes('JavaScanDirectoryConflict')) return tr('manager.error.javaScanDirectoryConflict')
   if (raw.includes('AutoJavaUnavailable')) return tr('manager.error.autoJavaUnavailable')
   if (raw.includes('GlobalJavaConflict')) return tr('manager.error.globalJavaConflict')
+  if (raw.includes('CreationDefaultsConflict')) return tr('manager.error.creationDefaultsConflict')
+  if (raw.includes('SettingsProfileNameTaken')) return tr('manager.error.settingsProfileNameTaken')
+  if (raw.includes('InvalidSettingsProfileName')) return tr('manager.error.invalidSettingsProfileName')
+  if (raw.includes('InvalidSettingsProfileJava')) return tr('manager.error.invalidSettingsProfileJava')
+  if (raw.includes('InvalidSettingsProfileField')) return tr('manager.error.invalidSettingsProfileField', { field: raw.split('InvalidSettingsProfileField:')[1]?.trim().split(/\s/)[0] ?? '' })
+  if (raw.includes('SettingsProfileNotFound')) return tr('manager.error.settingsProfileNotFound')
+  if (raw.includes('TooManySettingsProfiles')) return tr('manager.error.tooManySettingsProfiles')
+  if (raw.includes('SettingsProfilePreviewChanged')) return tr('manager.error.settingsProfilePreviewChanged')
+  if (raw.includes('InvalidSettingsProfiles: settings-profiles.json')) return tr('manager.error.settingsProfilesInvalid')
+  if (raw.includes('ServerGroupNameTaken')) return tr('manager.error.serverGroupNameTaken')
+  if (raw.includes('InvalidServerGroupName')) return tr('manager.error.invalidServerGroupName')
+  if (raw.includes('ServerGroupNotFound')) return tr('manager.error.serverGroupNotFound')
+  if (raw.includes('TooManyServerGroups')) return tr('manager.error.tooManyServerGroups')
+  if (raw.includes('InvalidServerGroups: server-groups.json')) return tr('manager.error.serverGroupsInvalid')
+  if (raw.includes('InvalidCreationDefaults')) return tr('manager.error.invalidCreationDefaults')
   if (raw.includes('GlobalJavaIncompatible')) return tr('manager.error.globalJavaIncompatible')
   if (raw.includes('GlobalJavaUnavailable') || raw.includes('InvalidJavaPath')) return tr('manager.error.globalJavaUnavailable')
   if (raw.includes('JavaEnvironmentOverride')) return tr('manager.error.javaEnvironmentOverride')
@@ -278,8 +306,16 @@ export type CoreSource = {
   sha256?: string
   registrationRevision?: string
   remoteBuild?: string
-  candidate?: { build: string; sha256: string }
+  /** A Purpur candidate has only the official MD5 until it is downloaded (#41). */
+  candidate?: { build: string; sha256?: string; md5?: string }
+  /** The core file name after this update, when it follows the build (#112). */
+  renameTo?: string | null
+  /** `purpurMd5` when the source publishes MD5 only. */
+  verification?: string
   reason?: string
   checkedAt?: number
-  nativeVersion?: { status: string; behind?: number }
+  /** Spigot (#75): the Jenkins build the JAR states, when it states one. */
+  localBuild?: string | null
+  /** Spigot (#75): whether `latest.json` is this version line, by its build. */
+  latestMinecraft?: { status: 'Same' | 'Newer' | 'Unknown'; build?: string; reason?: string }
 }

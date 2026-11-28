@@ -17,12 +17,16 @@ const DEFAULT_CONTACT: &str = "https://github.com/Command1264/InstanceHarbor";
 const FILL_PROJECTS: &str = "https://fill.papermc.io/v3/projects";
 #[path = "core_source/creation_assets.rs"]
 mod creation_assets;
+#[path = "core_source/spigot_revision.rs"]
+mod spigot_revision;
+use spigot_revision::SpigotRevision;
 
+/// The official Purpur API. v2 publishes MD5 only (#41).
+const PURPUR_API: &str = "https://api.purpurmc.org/v2/purpur";
+/// The public directory BuildTools reads: one `<Minecraft version>.json` per version
+/// line and `latest.json` for the newest one (#75).
 const SPIGOT_VERSIONS: &str = "https://hub.spigotmc.org/versions";
-const SPIGOT_COMMITS: &str = "https://hub.spigotmc.org/stash/rest/api/1.0/projects/SPIGOT/repos";
-const SPIGOT_188_HASH: &str = "6ed6046687ce9255228fe7bd31e097da49beff2a0c577e7be56d14f09753239c";
-const SPIGOT_REF: &str = "3c60ece1480c9b686b06f33daa6ca23c8883e9f2";
-const CRAFTBUKKIT_REF: &str = "741a1bdf3db8c4d5237407df2872d9857427bfaf";
+const SPIGOT_AGENT: &str = "InstanceHarbor/2.0";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct SourceKey {
@@ -33,20 +37,43 @@ struct SourceKey {
 struct PaperBuild {
     id: u64,
     stable: bool,
+    /// Velocity publishes every build of a `-SNAPSHOT` version as `BETA`.
+    beta: bool,
     size: Option<u64>,
     sha256: Option<String>,
     url: Option<String>,
 }
 
+/// A Purpur build whose official build result is `SUCCESS`.
+struct PurpurBuild {
+    id: u64,
+    md5: String,
+}
+
 enum Release {
     Paper(Vec<PaperBuild>),
+    Purpur(Vec<PurpurBuild>),
     Spigot { build: String, spigot_ref: String, craftbukkit_ref: String },
 }
 
 struct Metadata {
     url: String,
     release: Result<Release>,
-    native_distance: Option<Result<u64>>,
+}
+
+/// What a Spigot row is compared with besides its own version file: the commits
+/// read from the JAR, and `latest.json`, fetched once per check.
+struct SpigotLocal<'a> {
+    revision: &'a Result<SpigotRevision>,
+    latest: Option<&'a Result<Release>>,
+}
+
+/// What a check reads from the local JAR beyond its SHA-256.
+enum Local<'a> {
+    /// Purpur: the MD5 its API publishes (#41).
+    Md5(&'a str),
+    /// Spigot: the revisions the JAR states (#75).
+    Spigot(SpigotLocal<'a>),
 }
 
 static SOURCE_WORKERS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
@@ -125,7 +152,7 @@ fn configured_paper_user_agent() -> Result<String> {
     paper_user_agent(std::env::var_os(CONTACT_ENV).as_deref())
 }
 
-fn system_curl() -> Result<PathBuf> {
+pub(super) fn system_curl() -> Result<PathBuf> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
@@ -151,13 +178,37 @@ fn fetch_json(url: &str, user_agent: &str) -> Result<Value> {
     serde_json::from_slice(&body).map_err(|_| "CoreSourceInvalidJson".into())
 }
 
+/// SpigotMC refuses some automated clients, so a refusal and a missing version
+/// file are told apart from other HTTP failures (#75). No retries.
+fn fetch_spigot_json(url: &str, user_agent: &str) -> Result<Value> {
+    let (code, body) = fetch_status(url, user_agent, false)?;
+    spigot_response(code, &body)
+}
+
+fn spigot_response(code: u16, body: &[u8]) -> Result<Value> {
+    match code {
+        200 => serde_json::from_slice(body).map_err(|_| "CoreSourceInvalidJson".into()),
+        404 => Err("CoreSourceSpigotVersionMissing".into()),
+        401 | 403 | 429 => Err("CoreSourceRefused".into()),
+        _ => Err("CoreSourceHttpError".into()),
+    }
+}
+
+fn fetch_source_json(url: &str, user_agent: &str) -> Result<Value> {
+    if url.starts_with(SPIGOT_VERSIONS) {
+        fetch_spigot_json(url, user_agent)
+    } else {
+        fetch_json(url, user_agent)
+    }
+}
+
 /// One public JSON lookup that reports the HTTP status instead of failing on
 /// it, so the caller can tell "not found" from "rate limited". No retries.
 pub(super) fn fetch_profile(url: &str) -> Result<(u16, Vec<u8>)> {
     fetch_status(url, &configured_paper_user_agent()?, false)
 }
 
-fn fetch_status(url: &str, user_agent: &str, fail_on_http: bool) -> Result<(u16, Vec<u8>)> {
+pub(super) fn fetch_status(url: &str, user_agent: &str, fail_on_http: bool) -> Result<(u16, Vec<u8>)> {
     let mut command = Command::new(system_curl()?);
     // --disable has to be first to prevent loading a user's curl config.
     command.arg("--disable");
@@ -238,7 +289,7 @@ fn sha256(text: &str) -> bool {
 fn source_key(profile: &CoreProfile) -> Option<SourceKey> {
     if !matches!(
         profile.family.as_str(),
-        "PAPER" | "FOLIA" | "VELOCITY" | "SPIGOT"
+        "PAPER" | "FOLIA" | "VELOCITY" | "SPIGOT" | "PURPUR"
     ) || profile.minecraft.len() > 32
         || !profile
             .minecraft
@@ -292,6 +343,7 @@ fn paper_builds(value: Value) -> Result<Vec<PaperBuild>> {
         let build = PaperBuild {
             id,
             stable: channel == "STABLE",
+            beta: channel == "BETA",
             size: artifact_size(download),
             sha256: hash.map(str::to_ascii_lowercase),
             url: url.map(str::to_owned),
@@ -303,19 +355,42 @@ fn paper_builds(value: Value) -> Result<Vec<PaperBuild>> {
     Ok(builds.into_values().collect())
 }
 
+fn md5_text(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The successful builds of one Purpur version from `?detailed=true`.
+fn purpur_builds(value: Value, version: &str) -> Result<Vec<PurpurBuild>> {
+    if value["project"] != "purpur" || value["version"] != version {
+        return Err("CoreSourceInvalidBuilds".into());
+    }
+    let rows = value["builds"]["all"].as_array().ok_or("CoreSourceInvalidBuilds")?;
+    let mut builds = BTreeMap::new();
+    for row in rows {
+        let id = row["build"].as_str().and_then(|id| {
+            (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then(|| id.parse::<u64>().ok()).flatten()
+        }).ok_or("CoreSourceInvalidBuilds")?;
+        if row["result"] != "SUCCESS" {
+            continue;
+        }
+        let md5 = row["md5"].as_str().filter(|text| md5_text(text)).ok_or("CoreSourceInvalidBuilds")?;
+        if builds.insert(id, PurpurBuild { id, md5: md5.to_ascii_lowercase() }).is_some() {
+            return Err("CoreSourceAmbiguousBuilds".into());
+        }
+    }
+    Ok(builds.into_values().collect())
+}
+
+/// The official download of one Purpur build.
+fn purpur_url(version: &str, build: u64) -> String {
+    format!("{PURPUR_API}/{version}/{build}/download")
+}
+
 fn spigot_release(value: Value) -> Result<Release> {
     let build = value["name"]
         .as_str()
+        .filter(|name| spigot_revision::build_name(name))
         .ok_or("CoreSourceInvalidSpigotRefs")?;
-    let number = build
-        .strip_suffix(|character: char| character.is_ascii_alphabetic())
-        .unwrap_or(build);
-    if number.is_empty()
-        || !number.bytes().all(|byte| byte.is_ascii_digit())
-        || number.parse::<u64>().is_err()
-    {
-        return Err("CoreSourceInvalidSpigotRefs".into());
-    }
     let reference = |key: &str| -> Result<&str> {
         value["refs"][key]
             .as_str()
@@ -333,30 +408,12 @@ fn spigot_release(value: Value) -> Result<Release> {
     })
 }
 
-fn native_spigot(fetch: &impl Fn(&str, &str) -> Result<Value>) -> Result<u64> {
-    let count = |project, reference: &str| -> Result<u64> {
-        let url = format!(
-            "{SPIGOT_COMMITS}/{project}/commits?since={}&withCounts=true",
-            &reference[..7]
-        );
-        let result = fetch(&url, "InstanceHarbor/2.0")?;
-        result["totalCount"]
-            .as_u64()
-            .filter(|count| *count <= i32::MAX as u64)
-            .ok_or_else(|| "CoreSourceInvalidSpigotDistance".into())
-    };
-    let craft = count("craftbukkit", CRAFTBUKKIT_REF);
-    let spigot = count("spigot", SPIGOT_REF);
-    let sum = craft? + spigot?;
-    if sum > i32::MAX as u64 {
-        return Err("CoreSourceInvalidSpigotDistance".into());
-    }
-    Ok(sum)
-}
-
 fn group_url(key: &SourceKey) -> String {
     if key.family == "SPIGOT" {
         return format!("{SPIGOT_VERSIONS}/{}.json", key.version);
+    }
+    if key.family == "PURPUR" {
+        return format!("{PURPUR_API}/{}?detailed=true", key.version);
     }
     let project = key.family.to_ascii_lowercase();
     format!("{FILL_PROJECTS}/{project}/versions/{}/builds", key.version)
@@ -374,19 +431,17 @@ fn fetch_group(
             return Metadata {
                 url,
                 release: Err(error),
-                native_distance: None,
             }
         }
     };
     if key.family == "SPIGOT" {
-        let release = fetch(&url, "InstanceHarbor/2.0").and_then(spigot_release);
-        return Metadata {
-            url,
-            release,
-            native_distance: (key.version == "1.8.8").then(|| native_spigot(fetch)),
-        };
+        let release = fetch(&url, SPIGOT_AGENT).and_then(spigot_release);
+        return Metadata { url, release };
     }
     let release = match paper_agent {
+        Ok(agent) if key.family == "PURPUR" => fetch(&url, agent)
+            .and_then(|value| purpur_builds(value, &key.version))
+            .map(Release::Purpur),
         Ok(agent) => {
             fetch(&url, agent)
                 .and_then(paper_builds)
@@ -394,11 +449,12 @@ fn fetch_group(
         }
         Err(error) => Err(error.into()),
     };
-    Metadata {
-        url,
-        release,
-        native_distance: None,
-    }
+    Metadata { url, release }
+}
+
+fn spigot_latest(fetch: &impl Fn(&str, &str) -> Result<Value>) -> Result<Release> {
+    let _slot = SourceSlot::acquire()?;
+    fetch(&format!("{SPIGOT_VERSIONS}/latest.json"), SPIGOT_AGENT).and_then(spigot_release)
 }
 
 fn creation_project(family: &str) -> Result<&'static str> {
@@ -458,7 +514,7 @@ fn creation_builds(family: &str, version: &str, agent: &str) -> Result<Vec<Paper
     let key = SourceKey { family: family.to_owned(), version: version.to_owned() };
     match fetch_group(&key, Ok(agent), &fetch_json).release? {
         Release::Paper(builds) => Ok(builds),
-        Release::Spigot { .. } => Err("UnsupportedCreationCore".into()),
+        Release::Spigot { .. } | Release::Purpur(_) => Err("UnsupportedCreationCore".into()),
     }
 }
 
@@ -486,7 +542,7 @@ fn catalog_profile_with(
     let key = SourceKey { family: family.to_owned(), version: version.to_owned() };
     let builds = match fetch_group(&key, Ok(&agent), fetch).release {
         Ok(Release::Paper(builds)) => builds,
-        Ok(Release::Spigot { .. }) => return Ok(None),
+        Ok(Release::Spigot { .. } | Release::Purpur(_)) => return Ok(None),
         Err(_) => return Err("CoreCatalogUnavailable".into()),
     };
     Ok(builds
@@ -541,34 +597,89 @@ fn exact_stable_download<'a>(builds: &'a [PaperBuild], profile: &CoreProfile) ->
         .ok_or_else(|| "CreationPreviewChanged".into())
 }
 
+/// Whether a build may be offered as an update. Paper and Folia offer only
+/// `STABLE` builds. Velocity also offers `BETA`, the only channel of its
+/// `-SNAPSHOT` versions (#41); `ALPHA` builds are never offered.
+fn update_eligible(family: &str, build: &PaperBuild) -> bool {
+    build.stable || (family == "VELOCITY" && build.beta)
+}
+
+/// Families whose candidates the prefetch store prepares and shares. A Purpur
+/// candidate is named by its official MD5 until its first download (#113).
+pub(super) fn prefetch_family(family: &str) -> bool {
+    matches!(family, "PAPER" | "VELOCITY" | "PURPUR")
+}
+
 fn unknown(name: &str, reason: &str) -> Value {
     json!({"name":name,"status":"Unknown","reason":reason})
 }
 
-fn result(name: &str, profile: &CoreProfile, metadata: &Metadata) -> Value {
+/// Whether Spigot's newest version line is this one. `latest.json` names only a
+/// Jenkins build, so a newer line is reported by its build, not a version name.
+fn latest_minecraft(latest: &Result<Release>, spigot: &str, craftbukkit: &str) -> Value {
+    match latest {
+        Ok(Release::Spigot { build, spigot_ref, craftbukkit_ref }) => {
+            let same = spigot_ref == spigot && craftbukkit_ref == craftbukkit;
+            json!({"status": if same { "Same" } else { "Newer" }, "build": build})
+        }
+        Ok(Release::Paper(_) | Release::Purpur(_)) => json!({"status":"Unknown","reason":"CoreSourceInvalidSpigotRefs"}),
+        Err(error) => json!({"status":"Unknown","reason":error}),
+    }
+}
+
+fn result(name: &str, profile: &CoreProfile, metadata: &Metadata, local: Option<&Local>) -> Value {
+    let local_md5 = match local { Some(Local::Md5(md5)) => Some(*md5), _ => None };
+    let spigot = match local { Some(Local::Spigot(spigot)) => Some(spigot), _ => None };
     let mut row = json!({"name":name,"family":profile.family,"minecraft":profile.minecraft,
         "build":profile.build,"sha256":profile.sha256,"source":metadata.url,"status":"Unknown","reason":null});
     match &metadata.release {
         Err(error) => row["reason"] = json!(error),
+        Ok(Release::Purpur(builds)) => {
+            // The local build is the one whose official MD5 matches the JAR.
+            // A candidate carries its MD5; its SHA-256 is computed after download.
+            row["verification"] = json!("purpurMd5");
+            let local = local_md5.and_then(|md5| builds.iter().find(|build| build.md5 == md5));
+            let newest = builds.iter().max_by_key(|build| build.id);
+            match (local, newest) {
+                (None, _) => row["reason"] = json!("CoreSourceUnverifiedLocalHash"),
+                (Some(_), None) => row["status"] = json!("NoStableBuild"),
+                (Some(local), Some(newest)) => {
+                    row["build"] = json!(local.id.to_string());
+                    row["remoteBuild"] = json!(newest.id.to_string());
+                    if local.id == newest.id {
+                        row["status"] = json!("Current");
+                    } else if local.id < newest.id
+                        && builds.iter().filter(|build| build.md5 == newest.md5).count() == 1
+                    {
+                        row["status"] = json!("UpdateAvailable");
+                        row["candidate"] = json!({"build":newest.id.to_string(),"md5":newest.md5,
+                            "url":purpur_url(&profile.minecraft, newest.id)});
+                    } else if local.id < newest.id {
+                        row["reason"] = json!("CoreSourceUnverifiedCandidate");
+                    } else {
+                        row["reason"] = json!("CoreSourceLocalNewerThanStable");
+                    }
+                }
+            }
+        }
         Ok(Release::Spigot { build, spigot_ref, craftbukkit_ref }) => {
             row["remoteBuild"] = json!(build);
-            // A BuildTools version name alone does not attest to the contents of
-            // a locally built Spigot JAR. Only this exact pinned JAR has verified
-            // source revisions. Other pinned builds remain unknown until their
-            // own source references can be independently established.
-            if profile.minecraft == "1.8.8" && profile.sha256 == SPIGOT_188_HASH {
-                let release_match = profile.build == *build
-                    && spigot_ref == SPIGOT_REF
-                    && craftbukkit_ref == CRAFTBUKKIT_REF;
-                row["releaseMatch"] = json!(release_match);
-                match &metadata.native_distance {
-                    Some(Ok(0)) if release_match => row["status"] = json!("Current"),
-                    Some(Ok(0)) => row["reason"] = json!("CoreSourceSpigotRevisionsDiffer"),
-                    Some(Ok(_)) => row["status"] = json!("NativeBehind"),
-                    Some(Err(_)) | None => row["reason"] = json!("CoreSourceSpigotNativeCheckFailed"),
+            if let Some(latest) = spigot.and_then(|local| local.latest) {
+                row["latestMinecraft"] = latest_minecraft(latest, spigot_ref, craftbukkit_ref);
+            }
+            // The JAR states the first seven digits of the commits it was built
+            // from; both must match this version line's newest build (#75).
+            match spigot.map(|local| local.revision) {
+                Some(Ok(local)) => {
+                    row["localBuild"] = json!(local.build);
+                    row["localRevision"] =
+                        json!({"spigot":local.spigot,"craftBukkit":local.craftbukkit});
+                    let current = spigot_ref.get(..7) == Some(local.spigot.as_str())
+                        && craftbukkit_ref.get(..7) == Some(local.craftbukkit.as_str());
+                    row["status"] = json!(if current { "Current" } else { "BuildAvailable" });
                 }
-            } else {
-                row["reason"] = json!("CoreSourceSpigotLocalRefsUnverified");
+                Some(Err(error)) => row["reason"] = json!(error),
+                None => row["reason"] = json!(spigot_revision::UNREADABLE),
             }
         }
         Ok(Release::Paper(builds)) => {
@@ -578,7 +689,7 @@ fn result(name: &str, profile: &CoreProfile, metadata: &Metadata) -> Value {
             let local = hashes.next();
             let newest = builds
                 .iter()
-                .filter(|build| build.stable)
+                .filter(|build| update_eligible(&profile.family, build))
                 .max_by_key(|build| build.id);
             match (local, hashes.next(), newest) {
                 (Some(local), None, _) if profile.build.parse::<u64>().ok() != Some(local.id) => {
@@ -599,8 +710,8 @@ fn result(name: &str, profile: &CoreProfile, metadata: &Metadata) -> Value {
                                     == 1 =>
                             {
                                 row["status"] = json!("UpdateAvailable");
-                                row["candidate"] =
-                                    json!({"build":newest.id.to_string(),"sha256":hash,"url":url});
+                                row["candidate"] = json!({"build":newest.id.to_string(),
+                                    "sha256":hash,"url":url,"size":newest.size});
                             }
                             _ => row["reason"] = json!("CoreSourceUnverifiedCandidate"),
                         }
@@ -611,13 +722,6 @@ fn result(name: &str, profile: &CoreProfile, metadata: &Metadata) -> Value {
                 _ => row["reason"] = json!("CoreSourceUnverifiedLocalHash"),
             }
         }
-    }
-    if let Some(distance) = &metadata.native_distance {
-        row["nativeVersion"] = match distance {
-            Ok(0) => json!({"status":"Current","behind":0}),
-            Ok(count) => json!({"status":"Behind","behind":count}),
-            Err(error) => json!({"status":"Unknown","behind":null,"reason":error}),
-        };
     }
     row
 }
@@ -647,10 +751,23 @@ fn groups(
         metadata.entry(key.clone()).or_insert_with(|| Metadata {
             url: group_url(&key),
             release: Err("CoreSourceWorkerFailed".into()),
-            native_distance: None,
         });
     }
     metadata
+}
+
+/// Spigot has no official binary to match by hash, so an unlisted Spigot core is
+/// compared by what its JAR states (#75). It never becomes an install target.
+fn spigot_profile(jar: &Path, sha256: String) -> Option<CoreProfile> {
+    let identity = core_identity::read_identity(jar).ok().flatten()?;
+    (identity.family == "Spigot").then(|| CoreProfile {
+        family: "SPIGOT".into(),
+        minecraft: identity.minecraft_version,
+        build: identity.build,
+        sha256,
+        unverified: true,
+        java: None,
+    })
 }
 
 pub(super) fn check(root: &Path, names: &[String]) -> Result<Value> {
@@ -677,20 +794,29 @@ fn check_with_agent(
             }
             let jar = core_artifact::jar(&instance_path(root, name)?, &config);
             no_redirect(&jar)?;
-            let profile =
-                core_maintenance::trusted_profile(&config, content_revision::file_revision(&jar)?)
-                    .ok_or("CoreIdentityUnverified")?;
+            let hash = content_revision::file_revision(&jar)?;
+            // An unverified Purpur is checked by the official MD5 of its JAR (#41),
+            // an unlisted Spigot by the revisions its JAR states (#75).
+            let profile = core_maintenance::trusted_profile(&config, hash.clone())
+                .or_else(|| core_maintenance::purpur_identity(&config, &jar, &hash))
+                .or_else(|| spigot_profile(&jar, hash.clone()))
+                .ok_or("CoreIdentityUnverified")?;
             let key = source_key(&profile).ok_or("CoreSourceUnsupported")?;
+            let md5 = (profile.family == "PURPUR").then(|| content_revision::file_md5(&jar)).transpose()?;
+            let revision = (profile.family == "SPIGOT").then(|| spigot_revision::read(&jar));
             keys.insert(key.clone());
-            Ok((jar, profile, key, registration))
+            Ok((jar, profile, key, registration, md5, revision))
         })();
         observed.push((name, identity));
     }
-    let metadata = groups(keys, paper_agent, &fetch_json);
+    let spigot = keys.iter().any(|key| key.family == "SPIGOT");
+    let metadata = groups(keys, paper_agent, &fetch_source_json);
+    // One `latest.json` read serves every Spigot row of this check.
+    let latest = spigot.then(|| spigot_latest(&fetch_source_json));
     let rows: Vec<_> = observed
         .into_iter()
         .map(|(name, identity)| {
-            let (jar, profile, key, registration) = match identity {
+            let (jar, profile, key, registration, md5, revision) = match identity {
                 Ok(identity) => identity,
                 Err(error) => {
                     return unknown(
@@ -716,8 +842,19 @@ fn check_with_agent(
             if !same {
                 return unknown(name, "CoreIdentityChanged");
             }
-            let mut row = result(name, &profile, &metadata[&key]);
+            let local = match (&md5, &revision) {
+                (Some(md5), _) => Some(Local::Md5(md5)),
+                (_, Some(revision)) => Some(Local::Spigot(SpigotLocal { revision, latest: latest.as_ref() })),
+                _ => None,
+            };
+            let mut row = result(name, &profile, &metadata[&key], local.as_ref());
             row["registrationRevision"] = json!(registration);
+            // The file name after this update, when it follows the build (#112).
+            if let Some(build) = row["candidate"]["build"].as_str() {
+                let after = CoreProfile { build: build.to_owned(), ..profile.clone() };
+                let file = jar.file_name().and_then(|file| file.to_str()).unwrap_or_default();
+                row["renameTo"] = json!(core_maintenance::renamed_file(file, &profile, &after));
+            }
             row
         })
         .collect();
@@ -730,14 +867,34 @@ pub(super) fn install_latest(
     request: &str,
     expected_current: &str,
     expected_candidate: &str,
+    progress: &dyn Fn(CoreUpdatePhase),
 ) -> Result<Value> {
     if !instance_name(name) || !token(request) {
         return Err("InvalidCoreMaintenanceRequest".into());
     }
     let registration = registration_revision(root, name)?;
-    install_latest_guarded(root, name, request, expected_current, expected_candidate, &registration, || Ok(()))
+    install_latest_guarded(
+        root, name, request, expected_current, expected_candidate, &registration,
+        CandidateCache::Private, progress, || Ok(()),
+    )
 }
 
+/// Where a downloaded update candidate is kept between installs (#60).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CandidateCache {
+    /// One install: a Paper candidate is shared only through the prefetch store.
+    Private,
+    /// A batch item: a candidate that the prefetch store does not hold is kept in
+    /// the batch candidate store, so a later item with the same SHA-256 reuses it.
+    Batch,
+}
+
+/// Reports bytes as `Downloading`. `total` is the official size, when known.
+fn report_download(progress: &dyn Fn(CoreUpdatePhase)) -> impl Fn(u64, Option<u64>) + '_ {
+    move |received, total| progress(CoreUpdatePhase::Downloading { received, total })
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn install_latest_guarded(
     root: &Path,
     name: &str,
@@ -745,26 +902,32 @@ pub(super) fn install_latest_guarded(
     expected_current: &str,
     expected_candidate: &str,
     registration: &str,
+    cache: CandidateCache,
+    progress: &dyn Fn(CoreUpdatePhase),
     begin_commit: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
     if !instance_name(name) || !token(request) {
         return Err("InvalidCoreMaintenanceRequest".into());
     }
     let store = core_prefetch::Store::enabled(root)?;
-    let lease = store.as_ref().map(|store| store.lease(expected_candidate)).transpose()?;
+    // A Purpur candidate is named by its MD5 and never prepared in advance.
+    let lease = store.as_ref().filter(|_| sha256(expected_candidate))
+        .map(|store| store.lease(expected_candidate)).transpose()?;
     if let (Some(store), Some(lease)) = (&store, &lease) {
         if let Some(demand) = store.prepared(name, expected_current, registration, expected_candidate)? {
             if let Some(candidate) = lease.ready(expected_candidate)? {
+                progress(CoreUpdatePhase::Reusing);
                 let _writer = instance_writer_lock(root, name)?;
                 if registration_revision(root, name)? != registration {
                     return Err("RegistrationChanged".into());
                 }
                 return core_maintenance::install_verified_guarded(
-                    root, name, request, expected_current, candidate, &demand.profile, begin_commit,
+                    root, name, request, expected_current, candidate, &demand.profile, progress, begin_commit,
                 );
             }
         }
     }
+    progress(CoreUpdatePhase::Checking);
     let agent = configured_paper_user_agent()?;
     let response = check_with_agent(root, &[name.to_owned()], Ok(&agent))?;
     let row = response["rows"]
@@ -773,6 +936,9 @@ pub(super) fn install_latest_guarded(
         .ok_or("CoreSourceUnavailable")?;
     if row["sha256"].as_str() != Some(expected_current) {
         return Err("CoreArtifactChanged".into());
+    }
+    if row["family"] == "PURPUR" {
+        return install_purpur(root, name, request, expected_current, expected_candidate, registration, row, &agent, cache, progress, begin_commit);
     }
     let candidate = &row["candidate"];
     let hash = candidate["sha256"]
@@ -791,6 +957,7 @@ pub(super) fn install_latest_guarded(
     let build = candidate["build"]
         .as_str()
         .ok_or("CoreCandidateUnverified")?;
+    let size = artifact_size(candidate);
     let profile = CoreProfile { unverified: false, java: None,
         family: family.to_owned(),
         minecraft: minecraft.to_owned(),
@@ -798,16 +965,32 @@ pub(super) fn install_latest_guarded(
         sha256: hash.to_owned(),
     };
 
-    if let Some(lease) = lease.filter(|_| profile.family == "PAPER") {
-        let candidate = lease.ensure(&profile.sha256, |path|
-            download_verified(url, &agent, path, &profile.sha256)
-        )?;
+    // The prefetch store prepares Paper and Velocity. A batch keeps any other
+    // candidate in its own store, so each SHA-256 is downloaded once per batch.
+    let lease = match lease.filter(|_| prefetch_family(&profile.family)) {
+        Some(lease) => Some(lease),
+        None if cache == CandidateCache::Batch => {
+            Some(core_prefetch::Store::batch(root)?.lease(&profile.sha256)?)
+        }
+        None => None,
+    };
+    if let Some(lease) = lease {
+        let report = report_download(progress);
+        let candidate = match lease.ready(&profile.sha256)? {
+            Some(candidate) => {
+                progress(CoreUpdatePhase::Reusing);
+                candidate
+            }
+            None => lease.ensure(&profile.sha256, |path|
+                download_verified_with(url, &agent, path, &profile.sha256, size, Some(&report))
+            )?,
+        };
         let _writer = instance_writer_lock(root, name)?;
         if registration_revision(root, name)? != registration {
             return Err("RegistrationChanged".into());
         }
         return core_maintenance::install_verified_guarded(
-            root, name, request, expected_current, candidate, &profile, begin_commit,
+            root, name, request, expected_current, candidate, &profile, progress, begin_commit,
         );
     }
 
@@ -816,18 +999,14 @@ pub(super) fn install_latest_guarded(
     fs::create_dir(&stage).map_err(fail)?;
     let output = stage.join("candidate.jar");
     let outcome = (|| {
-        download_verified(
-            url,
-            &agent,
-            &output,
-            &profile.sha256,
-        )?;
+        let report = report_download(progress);
+        download_verified_with(url, &agent, &output, &profile.sha256, size, Some(&report))?;
         let _writer = instance_writer_lock(root, name)?;
         if registration_revision(root, name)? != registration {
             return Err("RegistrationChanged".into());
         }
         core_maintenance::install_verified_guarded(
-            root, name, request, expected_current, &output, &profile, begin_commit,
+            root, name, request, expected_current, &output, &profile, progress, begin_commit,
         )
     })();
     if let Err(error) = fs::remove_file(&output) {
@@ -839,6 +1018,340 @@ pub(super) fn install_latest_guarded(
         eprintln!("Core download staging cleanup failed: {error}");
     }
     outcome
+}
+
+/// Purpur (#41): the candidate is named by the official MD5 of its build. The
+/// download uses HTTPS and must match that MD5; its SHA-256 is then computed and
+/// registered, so later checks and shared cores use SHA-256 only.
+#[allow(clippy::too_many_arguments)]
+fn install_purpur(
+    root: &Path,
+    name: &str,
+    request: &str,
+    expected_current: &str,
+    expected_md5: &str,
+    registration: &str,
+    row: &Value,
+    agent: &str,
+    cache: CandidateCache,
+    progress: &dyn Fn(CoreUpdatePhase),
+    begin_commit: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
+    let (before, after, md5, url) = purpur_plan(root, name, expected_current, expected_md5, row)?;
+    // Like Paper, a prepared or batch candidate is downloaded once and kept by
+    // its MD5; the stored bytes are then checked by their recorded SHA-256 (#113).
+    let store = match core_prefetch::Store::enabled(root)? {
+        Some(store) => Some(store),
+        None if cache == CandidateCache::Batch => Some(core_prefetch::Store::batch(root)?),
+        None => None,
+    };
+    let report = report_download(progress);
+    // The API states no size, so the bar shows the downloaded amount only.
+    let fetch = |path: &Path| download_verified_with(&url, agent, path, &md5, None, Some(&report));
+    match store {
+        Some(store) => install_purpur_stored(
+            root, name, request, expected_current, registration, &store, &md5, &before, &after,
+            fetch, progress, begin_commit,
+        ),
+        None => install_purpur_private(
+            root, name, request, expected_current, registration, &before, &after, fetch, progress, begin_commit,
+        ),
+    }
+}
+
+/// The current and the candidate Purpur profile of a checked source row. The
+/// candidate's SHA-256 is left empty until its bytes are verified.
+fn purpur_plan(
+    root: &Path,
+    name: &str,
+    expected_current: &str,
+    expected_md5: &str,
+    row: &Value,
+) -> Result<(CoreProfile, CoreProfile, String, String)> {
+    let candidate = &row["candidate"];
+    let md5 = candidate["md5"].as_str().filter(|md5| md5_text(md5)).ok_or("CoreCandidateUnverified")?;
+    if !md5.eq_ignore_ascii_case(expected_md5) {
+        return Err("CoreCandidateChanged".into());
+    }
+    let field = |value: &Value| value.as_str().map(str::to_owned).ok_or_else(|| "CoreCandidateUnverified".to_owned());
+    let minecraft = field(&row["minecraft"])?;
+    let local_build = field(&row["build"])?;
+    let build = field(&candidate["build"])?;
+    let id = build.parse::<u64>().map_err(|_| "CoreCandidateUnverified")?;
+    let url = field(&candidate["url"])?;
+    if url != purpur_url(&minecraft, id) {
+        return Err("CoreCandidateUnverified".into());
+    }
+    let java = instance(root, name)?.core_profile.and_then(|profile| profile.java);
+    let profile = |build: String, sha256: String| CoreProfile {
+        family: "PURPUR".into(), minecraft: minecraft.clone(), build, sha256, unverified: false, java,
+    };
+    Ok((profile(local_build, expected_current.to_owned()), profile(build, String::new()), md5.to_ascii_lowercase(), url))
+}
+
+/// Installs a Purpur candidate kept in `store` under its MD5 (#113). A candidate
+/// stored by an earlier item is used again only if its bytes still have the
+/// SHA-256 recorded when they matched the MD5; a failed MD5 leaves this
+/// instance unchanged and stores nothing.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn install_purpur_stored(
+    root: &Path,
+    name: &str,
+    request: &str,
+    expected_current: &str,
+    registration: &str,
+    store: &core_prefetch::Store,
+    md5: &str,
+    before: &CoreProfile,
+    after: &CoreProfile,
+    fetch: impl FnOnce(&Path) -> Result<()>,
+    progress: &dyn Fn(CoreUpdatePhase),
+    begin_commit: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
+    let (lease, hash, reused) = store.ensure_md5(md5, fetch)?;
+    if reused {
+        progress(CoreUpdatePhase::Reusing);
+    }
+    let candidate = lease.ready(&hash)?.ok_or("CoreDownloadCacheInvalid")?;
+    let after = CoreProfile { sha256: hash.clone(), ..after.clone() };
+    let _writer = instance_writer_lock(root, name)?;
+    if registration_revision(root, name)? != registration {
+        return Err("RegistrationChanged".into());
+    }
+    core_maintenance::install_identified(
+        root, name, request, expected_current, candidate, before, &after, progress, begin_commit,
+    )
+}
+
+/// Installs a Purpur candidate downloaded for this one update only.
+#[allow(clippy::too_many_arguments)]
+fn install_purpur_private(
+    root: &Path,
+    name: &str,
+    request: &str,
+    expected_current: &str,
+    registration: &str,
+    before: &CoreProfile,
+    after: &CoreProfile,
+    fetch: impl FnOnce(&Path) -> Result<()>,
+    progress: &dyn Fn(CoreUpdatePhase),
+    begin_commit: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
+    let staging = child_directory(root, "staging")?;
+    let stage = staging.join(format!("core-download-{}-{}", std::process::id(), clock()));
+    fs::create_dir(&stage).map_err(fail)?;
+    let output = stage.join("candidate.jar");
+    let outcome = (|| {
+        fetch(&output)?;
+        let after = CoreProfile { sha256: content_revision::file_revision(&output)?, ..after.clone() };
+        let _writer = instance_writer_lock(root, name)?;
+        if registration_revision(root, name)? != registration {
+            return Err("RegistrationChanged".into());
+        }
+        core_maintenance::install_identified(
+            root, name, request, expected_current, &output, before, &after, progress, begin_commit,
+        )
+    })();
+    if let Err(error) = fs::remove_file(&output) {
+        if error.kind() != io::ErrorKind::NotFound {
+            eprintln!("Core download cleanup failed: {error}");
+        }
+    }
+    if let Err(error) = fs::remove_dir(stage) {
+        eprintln!("Core download staging cleanup failed: {error}");
+    }
+    outcome
+}
+
+/// Velocity versions in the order the fill API lists them: version groups and
+/// the versions in each group from newest to oldest (#41). `serde_json::Value`
+/// would sort the group keys, so the reply is read in document order.
+struct OrderedVersions(Vec<String>);
+
+impl<'de> Deserialize<'de> for OrderedVersions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Groups;
+        impl<'de> serde::de::Visitor<'de> for Groups {
+            type Value = OrderedVersions;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("version groups")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<Self::Value, A::Error> {
+                let mut versions = Vec::new();
+                while let Some((_, group)) = map.next_entry::<String, Vec<String>>()? {
+                    versions.extend(group);
+                }
+                Ok(OrderedVersions(versions))
+            }
+        }
+        deserializer.deserialize_map(Groups)
+    }
+}
+
+#[derive(Deserialize)]
+struct ProjectVersions {
+    project: ProjectId,
+    versions: OrderedVersions,
+}
+
+#[derive(Deserialize)]
+struct ProjectId {
+    id: String,
+}
+
+fn velocity_version_token(version: &str) -> bool {
+    !version.is_empty() && version.len() <= 32
+        && version.as_bytes()[0].is_ascii_digit()
+        && version.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
+}
+
+/// The Velocity versions newer than `current`, newest first. "Newer" follows
+/// the order of the official list, which includes `-SNAPSHOT` versions.
+fn newer_velocity_versions(body: &[u8], current: &str) -> Result<Vec<String>> {
+    let reply: ProjectVersions = serde_json::from_slice(body).map_err(|_| "CoreCatalogInvalid")?;
+    if reply.project.id != "velocity" || reply.versions.0.iter().any(|version| !velocity_version_token(version)) {
+        return Err("CoreCatalogInvalid".into());
+    }
+    let position = reply.versions.0.iter().position(|version| version == current)
+        .ok_or("CoreSourceVersionUnlisted")?;
+    let mut seen = BTreeSet::new();
+    Ok(reply.versions.0[..position].iter().filter(|version| seen.insert(version.as_str())).cloned().collect())
+}
+
+/// The verified Velocity profile of an instance's current core.
+fn velocity_current(root: &Path, name: &str) -> Result<CoreProfile> {
+    let config = instance(root, name)?;
+    if !admitted(root, name)? || config.removed {
+        return Err("CoreTargetUnavailable".into());
+    }
+    let jar = core_artifact::jar(&instance_path(root, name)?, &config);
+    no_redirect(&jar)?;
+    let profile = core_maintenance::trusted_profile(&config, content_revision::file_revision(&jar)?)
+        .ok_or("CoreProfileUnverified")?;
+    if profile.family != "VELOCITY" {
+        return Err("CoreSourceUnsupported".into());
+    }
+    Ok(profile)
+}
+
+fn velocity_versions_with(current: &str, fetch: &impl Fn(&str, &str) -> Result<Vec<u8>>, agent: &str) -> Result<Vec<String>> {
+    newer_velocity_versions(&fetch(&format!("{FILL_PROJECTS}/velocity"), agent)?, current)
+}
+
+fn fetch_bytes(url: &str, agent: &str) -> Result<Vec<u8>> {
+    let _slot = SourceSlot::acquire()?;
+    let (code, body) = fetch_status(url, agent, true)?;
+    if code != 200 {
+        return Err("CoreSourceHttpError".into());
+    }
+    Ok(body)
+}
+
+/// `core-velocity-versions NAME`: the Velocity versions newer than the current
+/// one, for the first step of a cross-version change (#41).
+pub(super) fn velocity_versions(root: &Path, name: &str) -> Result<Value> {
+    let current = velocity_current(root, name)?;
+    let versions = velocity_versions_with(&current.minecraft, &fetch_bytes, &configured_paper_user_agent()?)?;
+    let rows: Vec<_> = versions.iter()
+        .map(|version| json!({"version":version,"snapshot":version.ends_with("-SNAPSHOT")}))
+        .collect();
+    Ok(json!({"current":current,"versions":rows}))
+}
+
+/// The newest offered build of `version`, with its official SHA-256.
+fn velocity_target_with(
+    current: &CoreProfile,
+    version: &str,
+    agent: &str,
+    fetch_body: &impl Fn(&str, &str) -> Result<Vec<u8>>,
+    fetch: &impl Fn(&str, &str) -> Result<Value>,
+) -> Result<(CoreProfile, String, Option<u64>, bool)> {
+    if !velocity_versions_with(&current.minecraft, fetch_body, agent)?.iter().any(|newer| newer == version) {
+        return Err("CoreTargetVersionNotNewer".into());
+    }
+    let key = SourceKey { family: "VELOCITY".into(), version: version.to_owned() };
+    let Release::Paper(builds) = fetch_group(&key, Ok(agent), fetch).release? else {
+        return Err("CoreSourceUnsupported".into());
+    };
+    let newest = builds.iter().filter(|build| update_eligible("VELOCITY", build)).max_by_key(|build| build.id)
+        .ok_or("NoStableBuild")?;
+    let (Some(hash), Some(url)) = (&newest.sha256, &newest.url) else {
+        return Err("CoreSourceUnverifiedCandidate".into());
+    };
+    if builds.iter().filter(|build| build.sha256.as_ref() == Some(hash)).count() != 1 || hash == &current.sha256 {
+        return Err("CoreSourceUnverifiedCandidate".into());
+    }
+    let profile = CoreProfile { unverified: false, java: None, family: "VELOCITY".into(),
+        minecraft: version.to_owned(), build: newest.id.to_string(), sha256: hash.clone() };
+    Ok((profile, url.clone(), newest.size, newest.stable))
+}
+
+/// `core-velocity-target NAME VERSION`: what a change to `VERSION` installs,
+/// for the summary step of a cross-version change (#41).
+pub(super) fn velocity_target(root: &Path, name: &str, version: &str) -> Result<Value> {
+    let current = velocity_current(root, name)?;
+    let (target, _, size, stable) = velocity_target_with(&current, version, &configured_paper_user_agent()?, &fetch_bytes, &fetch_json)?;
+    let file = core_artifact::recorded(&instance(root, name)?).to_owned();
+    let rename = core_maintenance::renamed_file(&file, &current, &target);
+    Ok(json!({"current":current,"target":target,"size":size,"channel":if stable {"STABLE"} else {"BETA"},"renameTo":rename}))
+}
+
+/// `core-install-version NAME REQUEST CURRENT VERSION CANDIDATE`: moves a stopped
+/// Velocity proxy to the newest build of another, newer Velocity version (#41).
+pub(super) fn install_version(
+    root: &Path,
+    args: &[String],
+    progress: &dyn Fn(CoreUpdatePhase),
+) -> Result<Value> {
+    let [name, request, expected_current, version, expected_candidate] = args else {
+        return Err("InvalidCoreArguments".into());
+    };
+    if !instance_name(name) || !token(request) || !sha256(expected_current) || !sha256(expected_candidate) {
+        return Err("InvalidCoreMaintenanceRequest".into());
+    }
+    let registration = registration_revision(root, name)?;
+    progress(CoreUpdatePhase::Checking);
+    let current = velocity_current(root, name)?;
+    if &current.sha256 != expected_current {
+        return Err("CoreArtifactChanged".into());
+    }
+    let agent = configured_paper_user_agent()?;
+    let (target, url, size, _) = velocity_target_with(&current, version, &agent, &fetch_bytes, &fetch_json)?;
+    if &target.sha256 != expected_candidate {
+        return Err("CoreCandidateChanged".into());
+    }
+    let staging = child_directory(root, "staging")?;
+    let stage = staging.join(format!("core-download-{}-{}", std::process::id(), clock()));
+    fs::create_dir(&stage).map_err(fail)?;
+    let output = stage.join("candidate.jar");
+    let outcome = (|| {
+        let report = report_download(progress);
+        download_verified_with(&url, &agent, &output, &target.sha256, size, Some(&report))?;
+        let _writer = instance_writer_lock(root, name)?;
+        if registration_revision(root, name)? != registration {
+            return Err("RegistrationChanged".into());
+        }
+        core_maintenance::install_cross_version(root, name, request, expected_current, &output, &target, progress)
+    })();
+    if let Err(error) = fs::remove_file(&output) {
+        if error.kind() != io::ErrorKind::NotFound {
+            eprintln!("Core download cleanup failed: {error}");
+        }
+    }
+    if let Err(error) = fs::remove_dir(stage) {
+        eprintln!("Core download staging cleanup failed: {error}");
+    }
+    outcome
+}
+
+/// Downloads a Purpur candidate for the prefetch store (#113). Only the official
+/// download URL of that build is accepted, and the bytes must match its MD5.
+pub(super) fn download_purpur_prefetch(url: &str, path: &Path, md5: &str, profile: &CoreProfile) -> Result<()> {
+    let official = profile.build.parse::<u64>().ok().map(|build| purpur_url(&profile.minecraft, build));
+    if profile.family != "PURPUR" || !md5_text(md5) || official.as_deref() != Some(url) {
+        return Err("CoreCandidateUnverified".into());
+    }
+    download_verified(url, &configured_paper_user_agent()?, path, &md5.to_ascii_lowercase())
 }
 
 pub(super) fn download_prefetch(url: &str, path: &Path, expected: &str) -> Result<()> {
@@ -863,6 +1376,19 @@ fn artifact_size(metadata: &Value) -> Option<u64> {
 
 fn download_verified(url: &str, agent: &str, output: &Path, expected: &str) -> Result<()> {
     complete_download(download_command(url, agent, output)?, output, expected, None)
+}
+
+/// Like `download_verified`, and reports the received bytes to `report`.
+fn download_verified_with(
+    url: &str,
+    agent: &str,
+    output: &Path,
+    expected: &str,
+    size: Option<u64>,
+    report: Option<&dyn Fn(u64, Option<u64>)>,
+) -> Result<()> {
+    let progress = report.map(|emit| (size, emit));
+    complete_download(download_command(url, agent, output)?, output, expected, progress)
 }
 
 fn download_command(url: &str, agent: &str, output: &Path) -> Result<Command> {
@@ -902,20 +1428,28 @@ fn download_command(url: &str, agent: &str, output: &Path) -> Result<Command> {
     Ok(command)
 }
 
+/// Where a download reports its bytes: the official size, when known, and the
+/// callback that receives `(received, total)`.
+type DownloadProgress<'a> = Option<(Option<u64>, &'a dyn Fn(u64, Option<u64>))>;
+
+/// Runs a download and, with `progress`, reports the bytes written so far.
+/// `total` is the size the official source states. Without one, only the
+/// received bytes are reported, never a guessed total.
 fn complete_download(
     mut command: Command,
     output: &Path,
     expected: &str,
-    progress: Option<(u64, &dyn Fn(u64, u64))>,
+    progress: DownloadProgress,
 ) -> Result<()> {
     let mut child = command.spawn().map_err(fail)?;
+    // The last reported byte count, so each report is strictly larger.
+    let mut last = 0;
     if let Some((total, emit)) = progress {
         emit(0, total);
-        let mut last = 0;
         while child.try_wait().map_err(fail)?.is_none() {
             if let Ok(metadata) = fs::metadata(output) {
                 let length = metadata.len();
-                if length > last && length < total {
+                if length > last && total.is_none_or(|total| length < total) {
                     emit(length, total);
                     last = length;
                 }
@@ -927,14 +1461,23 @@ fn complete_download(
     if !reply.status.success() || reply.stdout != b"200" {
         return Err("CoreDownloadUnverified".into());
     }
-    if content_revision::file_revision(output)? != expected {
+    // `expected` is a SHA-256, or for Purpur the official MD5 (#41).
+    let observed = if md5_text(expected) {
+        content_revision::file_md5(output)?
+    } else {
+        content_revision::file_revision(output)?
+    };
+    if observed != expected {
         return Err("CoreArtifactDigestMismatch".into());
     }
     if let Some((total, emit)) = progress {
-        if fs::metadata(output).map_err(fail)?.len() != total {
+        let length = fs::metadata(output).map_err(fail)?.len();
+        if total.is_some_and(|total| length != total) {
             return Err("CoreArtifactSizeMismatch".into());
         }
-        emit(total, total);
+        if length > last || total.is_some() {
+            emit(length, total);
+        }
     }
     Ok(())
 }
@@ -1151,22 +1694,21 @@ mod tests {
             let metadata = if known { json!({ "size": chunk.len() * 3 }) } else { json!({}) };
             let received = std::cell::RefCell::new(Vec::new());
             let report = |bytes, limit| received.borrow_mut().push((bytes, limit));
-            let progress = artifact_size(&metadata).map(|total| (total, &report as &dyn Fn(u64, u64)));
+            // #60: without an official size, bytes are still reported, with no total.
+            let progress = Some((artifact_size(&metadata), &report as &dyn Fn(u64, Option<u64>)));
             let result = complete_download(command, &output, &expected, progress);
             if output.exists() {
                 fs::remove_file(&output).unwrap();
             }
             result.unwrap();
             let totals = received.into_inner();
-            if known {
-                let total = (chunk.len() * 3) as u64;
-                assert_eq!(totals.first(), Some(&(0, total)));
-                assert_eq!(totals.last(), Some(&(total, total)));
-                assert!(totals.len() > 2, "{totals:?}");
-                assert!(totals.windows(2).all(|pair| pair[0].0 < pair[1].0));
-            } else {
-                assert!(totals.is_empty());
-            }
+            let length = (chunk.len() * 3) as u64;
+            let total = known.then_some(length);
+            assert_eq!(totals.first(), Some(&(0, total)));
+            assert_eq!(totals.last(), Some(&(length, total)));
+            assert!(totals.len() > 2, "{totals:?}");
+            assert!(totals.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            assert!(totals.iter().all(|(_, limit)| *limit == total));
         }
         server.join().unwrap();
         fs::remove_dir(&fixture).unwrap();
@@ -1236,7 +1778,7 @@ mod tests {
                 assert_eq!(actual, expected);
                 Ok(json!([build(205, "STABLE", LOCAL, None)]))
             });
-            assert_eq!(result("target", &existing, &source)["status"], "Current");
+            assert_eq!(result("target", &existing, &source, None)["status"], "Current");
         }
     }
 
@@ -1258,14 +1800,14 @@ mod tests {
         };
         let agent = paper_user_agent(Some(OsStr::new("https://operator.example/contact"))).unwrap();
         let source = fetch_group(&key, Ok(&agent), &fetch);
-        let reply = result("first", &existing, &source);
+        let reply = result("first", &existing, &source, None);
         assert_eq!(reply["status"], "UpdateAvailable");
         assert_eq!(reply["candidate"]["build"], "222");
         let newest = profile("PAPER", "26.3", "222", CANDIDATE);
-        assert_eq!(result("second", &newest, &source)["status"], "Current");
+        assert_eq!(result("second", &newest, &source, None)["status"], "Current");
         let wrong = profile("PAPER", "26.3", "205", &"1".repeat(64));
         assert_eq!(
-            result("wrong", &wrong, &source)["reason"],
+            result("wrong", &wrong, &source, None)["reason"],
             "CoreSourceUnverifiedLocalHash"
         );
 
@@ -1281,99 +1823,129 @@ mod tests {
                 )
             ]))
         });
-        let refused = result("first", &existing, &poisoned);
+        let refused = result("first", &existing, &poisoned, None);
         assert_eq!(refused["reason"], "CoreSourceUnverifiedCandidate");
         assert!(refused.get("candidate").is_none());
     }
 
-    #[test]
-    fn spigot_distance_is_independent_of_same_version_release() {
-        let profile = profile("SPIGOT", "1.8.8", "582b", SPIGOT_188_HASH);
+    /// `<Minecraft version>.json` as BuildTools reads it, trimmed to the fields used.
+    fn spigot_version(name: &str, spigot: &str, craftbukkit: &str) -> Value {
+        json!({"name":name,"description":format!("Jenkins build {name}"),
+            "refs":{"BuildData":"39e62795554dcf6b62e922bc061705b3dc228f88","Bukkit":"29025a7ed5789807e11158a2263316b13ed50c3b",
+                "CraftBukkit":craftbukkit,"Spigot":spigot},"toolsVersion":197,"javaVersions":[69,70]})
+    }
+
+    const SPIGOT_112: &str = "79a30d7aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const CRAFT_112: &str = "f4830a1bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const SPIGOT_263: &str = "bed90fca391bc35f0dbbcdc7ce5d7bb28e533681";
+    const CRAFT_263: &str = "227878d5186a258bc57909ced9a19cd2db25acf1";
+
+    /// Compare a JAR fixture with a version file through the same path a check takes.
+    fn spigot_row(jar: &[u8], version: Result<Value>, latest: Result<Value>) -> Value {
+        let path = spigot_revision::tests::temporary(jar);
+        let profile = spigot_profile(&path, LOCAL.into()).expect("the fixture is a Spigot core");
+        let revision = spigot_revision::read(&path);
+        fs::remove_file(&path).unwrap();
         let key = source_key(&profile).unwrap();
-        let metadata = fetch_group(&key, Err("CoreSourceInvalidContact"), &|url, _| match url {
-            "https://hub.spigotmc.org/versions/1.8.8.json" => Ok(
-                json!({"name":"582b","refs":{"Spigot":SPIGOT_REF,"CraftBukkit":CRAFTBUKKIT_REF}}),
-            ),
-            url if url.ends_with("/craftbukkit/commits?since=741a1bd&withCounts=true") => {
-                Ok(json!({"totalCount":19}))
-            }
-            url if url.ends_with("/spigot/commits?since=3c60ece&withCounts=true") => {
-                Ok(json!({"totalCount":33}))
-            }
-            _ => panic!("unexpected request {url}"),
+        let expected = format!("https://hub.spigotmc.org/versions/{}.json", profile.minecraft);
+        let metadata = fetch_group(&key, Err("CoreSourceInvalidContact"), &|url, agent| {
+            assert_eq!((url, agent), (expected.as_str(), SPIGOT_AGENT));
+            version.clone()
         });
-        let row = result("old", &profile, &metadata);
-        assert_eq!(row["status"], "NativeBehind");
-        assert_eq!(row["releaseMatch"], true);
-        assert_eq!(row["nativeVersion"], json!({"status":"Behind","behind":52}));
-        assert!(row.get("candidate").is_none());
+        let latest = spigot_latest(&|url, _| {
+            assert_eq!(url, "https://hub.spigotmc.org/versions/latest.json");
+            latest.clone()
+        });
+        let row = result("spigot", &profile, &metadata, Some(&Local::Spigot(SpigotLocal { revision: &revision, latest: Some(&latest) })));
+        assert!(row.get("candidate").is_none(), "Spigot is never an install target");
+        row
     }
 
     #[test]
-    fn spigot_current_requires_matching_local_refs_and_zero_native_distance() {
-        let profile = profile("SPIGOT", "1.8.8", "582b", SPIGOT_188_HASH);
-        let key = source_key(&profile).unwrap();
-        let fetch = |url: &str, _: &str| {
-            if url.ends_with("/1.8.8.json") {
-                Ok(json!({"name":"582b","refs":{"Spigot":SPIGOT_REF,"CraftBukkit":CRAFTBUKKIT_REF}}))
-            } else {
-                Ok(json!({"totalCount":0}))
-            }
-        };
-        let metadata = fetch_group(&key, Err("CoreSourceInvalidContact"), &fetch);
-        assert_eq!(result("old", &profile, &metadata)["status"], "Current");
-        let mismatched = fetch_group(&key, Err("CoreSourceInvalidContact"), &|url, _| {
-            if url.ends_with("/1.8.8.json") {
-                Ok(json!({"name":"582b","refs":{"Spigot":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","CraftBukkit":CRAFTBUKKIT_REF}}))
-            } else {
-                Ok(json!({"totalCount":0}))
-            }
-        });
-        let row = result("old", &profile, &mismatched);
-        assert_eq!(row["status"], "Unknown");
-        assert_eq!(row["reason"], "CoreSourceSpigotRevisionsDiffer");
-        assert!(row.get("candidate").is_none());
-        let failed_distance = fetch_group(&key, Err("CoreSourceInvalidContact"), &|url, _: &str| {
-            if url.ends_with("/1.8.8.json") {
-                Ok(json!({"name":"582b","refs":{"Spigot":SPIGOT_REF,"CraftBukkit":CRAFTBUKKIT_REF}}))
-            } else {
-                Err("CoreSourceHttpError".into())
-            }
-        });
-        let row = result("old", &profile, &failed_distance);
-        assert_eq!(row["status"], "Unknown");
-        assert_eq!(row["reason"], "CoreSourceSpigotNativeCheckFailed");
-        assert_eq!(row["nativeVersion"]["reason"], "CoreSourceHttpError");
+    fn legacy_spigot_jar_is_current_newer_or_not_comparable() {
+        let jar = spigot_revision::tests::legacy_jar("git-Spigot-79a30d7-f4830a1");
+        let current = spigot_row(&jar, Ok(spigot_version("1573k", SPIGOT_112, CRAFT_112)),
+            Ok(spigot_version("4665", SPIGOT_263, CRAFT_263)));
+        assert_eq!((current["status"].as_str(), current["minecraft"].as_str()), (Some("Current"), Some("1.12.2")));
+        assert_eq!(current["remoteBuild"], "1573k");
+        assert_eq!(current["localBuild"], Value::Null);
+        assert_eq!(current["localRevision"], json!({"spigot":"79a30d7","craftBukkit":"f4830a1"}));
+        assert_eq!(current["latestMinecraft"], json!({"status":"Newer","build":"4665"}));
+
+        let newer = spigot_row(&jar, Ok(spigot_version("1574", SPIGOT_112, "0000000ccccccccccccccccccccccccccccccccc")),
+            Ok(spigot_version("4665", SPIGOT_263, CRAFT_263)));
+        assert_eq!(newer["status"], "BuildAvailable");
+        assert_eq!(newer["remoteBuild"], "1574");
+
+        let unreadable = spigot_row(&spigot_revision::tests::legacy_jar("unknown"),
+            Ok(spigot_version("1573k", SPIGOT_112, CRAFT_112)), Ok(spigot_version("4665", SPIGOT_263, CRAFT_263)));
+        assert_eq!((unreadable["status"].as_str(), unreadable["reason"].as_str()),
+            (Some("Unknown"), Some("CoreSourceSpigotRevisionUnreadable")));
     }
 
     #[test]
-    fn other_pinned_spigot_version_is_queried_but_local_refs_stay_unverified() {
+    fn bundler_spigot_jar_is_current_newer_or_not_comparable() {
+        let jar = spigot_revision::tests::bundler_jar("26.3", "4665-Spigot-bed90fc-227878d");
+        let latest = || Ok(spigot_version("4665", SPIGOT_263, CRAFT_263));
+        let current = spigot_row(&jar, latest(), latest());
+        assert_eq!((current["status"].as_str(), current["minecraft"].as_str()), (Some("Current"), Some("26.3")));
+        assert_eq!(current["localBuild"], "4665");
+        assert_eq!(current["latestMinecraft"], json!({"status":"Same","build":"4665"}));
+
+        let older = spigot_revision::tests::bundler_jar("26.3", "4663-Spigot-bed90fc-c4db4c3");
+        let newer = spigot_row(&older, latest(), latest());
+        assert_eq!(newer["status"], "BuildAvailable");
+        assert_eq!((newer["localBuild"].as_str(), newer["remoteBuild"].as_str()), (Some("4663"), Some("4665")));
+
+        // A version file that is missing or malformed is reported, not guessed.
+        let missing = spigot_row(&jar, Err("CoreSourceSpigotVersionMissing".into()), latest());
+        assert_eq!((missing["status"].as_str(), missing["reason"].as_str()),
+            (Some("Unknown"), Some("CoreSourceSpigotVersionMissing")));
+        let malformed = spigot_row(&jar, Ok(json!({"name":"4665","refs":{"Spigot":"not-a-commit"}})), latest());
+        assert_eq!(malformed["reason"], "CoreSourceInvalidSpigotRefs");
+        let unreadable = spigot_row(&spigot_revision::tests::bundler_jar("26.3", "4665-Paper-bed90fc-227878d"),
+            latest(), latest());
+        assert_eq!(unreadable["reason"], "CoreSourceSpigotRevisionUnreadable");
+    }
+
+    #[test]
+    fn spigot_source_failures_keep_their_reason() {
+        let jar = spigot_revision::tests::bundler_jar("26.3", "4665-Spigot-bed90fc-227878d");
+        for reason in ["CoreSourceRefused", "CoreSourceTimeout", "CoreSourceTransportError", "CoreSourceHttpError"] {
+            let row = spigot_row(&jar, Err(reason.into()), Err(reason.into()));
+            assert_eq!((row["status"].as_str(), row["reason"].as_str()), (Some("Unknown"), Some(reason)));
+            assert_eq!(row["latestMinecraft"], Value::Null, "no hint without the version file");
+        }
+        // `latest.json` failing alone leaves the same-line result in place.
+        let row = spigot_row(&jar, Ok(spigot_version("4665", SPIGOT_263, CRAFT_263)), Err("CoreSourceRefused".into()));
+        assert_eq!(row["status"], "Current");
+        assert_eq!(row["latestMinecraft"], json!({"status":"Unknown","reason":"CoreSourceRefused"}));
+
+        assert_eq!(spigot_response(200, br#"{"name":"1"}"#).unwrap()["name"], "1");
+        for (code, reason) in [(403, "CoreSourceRefused"), (429, "CoreSourceRefused"),
+            (404, "CoreSourceSpigotVersionMissing"), (500, "CoreSourceHttpError")] {
+            assert_eq!(spigot_response(code, b"<html>").unwrap_err(), reason, "{code}");
+        }
+        assert_eq!(spigot_response(200, b"<html>Just a moment...</html>").unwrap_err(), "CoreSourceInvalidJson");
+    }
+
+    #[test]
+    fn a_pinned_spigot_core_is_compared_by_its_jar_too() {
         let pinned = pinned_core_profile("27a348344d42ed2ba76aad6fceebb7a26365f09c9ac6eea4c0918ba83ba7e3dd".into()).unwrap();
         let key = source_key(&pinned).unwrap();
         assert_eq!(group_url(&key), "https://hub.spigotmc.org/versions/26.2.json");
-        let metadata = fetch_group(&key, Err("CoreSourceInvalidContact"), &|url, _| {
-            assert_eq!(url, "https://hub.spigotmc.org/versions/26.2.json");
-            Ok(json!({"name":"4648","refs":{"Spigot":"8db49a2b72ef138a615856934957da2978f72f08","CraftBukkit":"96ae8cd2f4f8bfcee57193455d0714f2bd4fcd1f"}}))
+        let metadata = fetch_group(&key, Err("CoreSourceInvalidContact"), &|_, _| {
+            Ok(spigot_version("4648", "8db49a2b72ef138a615856934957da2978f72f08", "96ae8cd2f4f8bfcee57193455d0714f2bd4fcd1f"))
         });
-        let row = result("new", &pinned, &metadata);
-        assert_eq!(row["remoteBuild"], "4648");
-        assert_eq!(row["status"], "Unknown");
-        assert_eq!(row["reason"], "CoreSourceSpigotLocalRefsUnverified");
+        let revision = spigot_revision::parse_version("4648-Spigot-8db49a2-96ae8cd").ok_or_else(|| "unparsed".to_owned());
+        let row = result("pinned", &pinned, &metadata, Some(&Local::Spigot(SpigotLocal { revision: &revision, latest: None })));
+        assert_eq!(row["status"], "Current");
+        assert!(row.get("latestMinecraft").is_none());
         assert!(row.get("candidate").is_none());
-        assert!(row.get("nativeVersion").is_none());
-        // A locally hash-bound but unpinned Spigot core may still look up its
-        // version metadata. It cannot claim source parity or an install target.
-        let unpinned = profile("SPIGOT", "1.14", "2096", LOCAL);
-        let key = source_key(&unpinned).unwrap();
-        assert_eq!(group_url(&key), "https://hub.spigotmc.org/versions/1.14.json");
-        let older_metadata = fetch_group(&key, Err("CoreSourceInvalidContact"), &|url, _: &str| {
-            assert_eq!(url, "https://hub.spigotmc.org/versions/1.14.json");
-            Ok(json!({"name":"2096","refs":{"Spigot":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","CraftBukkit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}))
-        });
-        let row = result("unpinned", &unpinned, &older_metadata);
-        assert_eq!(row["status"], "Unknown");
-        assert_eq!(row["reason"], "CoreSourceSpigotLocalRefsUnverified");
-        assert!(row.get("candidate").is_none());
+        // A plain JAR that is not Spigot is not compared as one.
+        let path = spigot_revision::tests::temporary(&core_identity::zip(&["plugin.yml"]));
+        assert!(spigot_profile(&path, LOCAL.into()).is_none());
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -1404,7 +1976,7 @@ mod tests {
             .zip(["UpdateAvailable", "Current", "Unknown"])
         {
             assert_eq!(
-                result("target", profile, &source[&source_key(profile).unwrap()])["status"],
+                result("target", profile, &source[&source_key(profile).unwrap()], None)["status"],
                 status
             );
         }
@@ -1422,7 +1994,96 @@ mod tests {
                 agent.as_deref().map_err(String::as_str),
                 &|_, _| panic!("invalid override must not trigger HTTP"),
             );
-            assert_eq!(result("target", &existing, &refused)["reason"], "CoreSourceInvalidContact");
+            assert_eq!(result("target", &existing, &refused, None)["reason"], "CoreSourceInvalidContact");
+        }
+    }
+
+    // #41: Velocity -SNAPSHOT versions publish only BETA builds. They are
+    // offered within the same version; ALPHA never is, and Paper keeps STABLE only.
+    #[test]
+    fn velocity_offers_the_newest_beta_build_of_the_same_version() {
+        let velocity = |id: u64, channel: &str, hash: &str| build(id, channel, hash, Some(&format!(
+            "https://fill-data.papermc.io/v1/objects/{hash}/velocity-4.2.1-SNAPSHOT-{id}.jar")));
+        let existing = profile("VELOCITY", "4.2.1-SNAPSHOT", "38", LOCAL);
+        let key = source_key(&existing).unwrap();
+        assert_eq!(group_url(&key), "https://fill.papermc.io/v3/projects/velocity/versions/4.2.1-SNAPSHOT/builds");
+        let source = fetch_group(&key, Ok(TEST_AGENT), &|_, _| Ok(json!([
+            velocity(44, "ALPHA", &"f".repeat(64)),
+            velocity(43, "BETA", CANDIDATE),
+            velocity(38, "BETA", LOCAL),
+        ])));
+        let row = result("proxy", &existing, &source, None);
+        assert_eq!((row["status"].as_str(), row["candidate"]["build"].as_str()), (Some("UpdateAvailable"), Some("43")));
+        assert_eq!(result("proxy", &profile("VELOCITY", "4.2.1-SNAPSHOT", "43", CANDIDATE), &source, None)["status"], "Current");
+        // The same channels for Paper offer nothing newer than STABLE.
+        let paper = profile("PAPER", "26.3", "205", LOCAL);
+        let paper_source = fetch_group(&source_key(&paper).unwrap(), Ok(TEST_AGENT), &|_, _| Ok(json!([
+            build(222, "BETA", CANDIDATE, None), build(205, "STABLE", LOCAL, None),
+        ])));
+        assert_eq!(result("server", &paper, &paper_source, None)["status"], "Current");
+        assert!(prefetch_family("VELOCITY") && prefetch_family("PAPER") && !prefetch_family("FOLIA"));
+        assert!(prefetch_family("PURPUR"), "#113: Purpur is prepared by its official MD5");
+    }
+
+    // #41: Purpur builds come from the official v2 API. Only SUCCESS builds
+    // count, the local build is found by MD5, and the candidate carries its MD5.
+    #[test]
+    fn purpur_matches_the_local_build_by_md5_and_offers_the_newest_success() {
+        let (old, new, failed) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
+        let registered = CoreProfile { unverified: true, ..profile("PURPUR", "26.3", "", LOCAL) };
+        let key = source_key(&registered).unwrap();
+        assert_eq!(group_url(&key), "https://api.purpurmc.org/v2/purpur/26.3?detailed=true");
+        let reply = json!({"project":"purpur","version":"26.3","builds":{"latest":"2661","all":[
+            {"build":"2634","result":"SUCCESS","md5":old},
+            {"build":"2660","result":"SUCCESS","md5":new.to_uppercase()},
+            {"build":"2661","result":"FAILURE","md5":failed},
+        ]}});
+        let source = fetch_group(&key, Ok(TEST_AGENT), &|url, _| {
+            assert_eq!(url, "https://api.purpurmc.org/v2/purpur/26.3?detailed=true");
+            Ok(reply.clone())
+        });
+        let row = result("purpur", &registered, &source, Some(&Local::Md5(&old)));
+        assert_eq!((row["status"].as_str(), row["build"].as_str(), row["verification"].as_str()),
+            (Some("UpdateAvailable"), Some("2634"), Some("purpurMd5")));
+        assert_eq!(row["candidate"], json!({"build":"2660","md5":new,
+            "url":"https://api.purpurmc.org/v2/purpur/26.3/2660/download"}));
+        assert!(row["candidate"].get("sha256").is_none(), "the SHA-256 is known only after download");
+        assert_eq!(result("purpur", &registered, &source, Some(&Local::Md5(&new)))["status"], "Current");
+        let unknown = result("purpur", &registered, &source, Some(&Local::Md5(&"d".repeat(32))));
+        assert_eq!((unknown["status"].as_str(), unknown["reason"].as_str()), (Some("Unknown"), Some("CoreSourceUnverifiedLocalHash")));
+        // A reply for another version or project is refused.
+        assert!(purpur_builds(json!({"project":"purpur","version":"26.2","builds":{"all":[]}}), "26.3").is_err());
+        assert!(purpur_builds(json!({"project":"purpur","version":"26.3","builds":{"all":[{"build":"1","result":"SUCCESS","md5":"x"}]}}), "26.3").is_err());
+    }
+
+    // #41: newer Velocity versions follow the order of the official list, with
+    // groups newest first, and include -SNAPSHOT versions.
+    #[test]
+    fn velocity_versions_keep_the_official_order_and_offer_only_newer_ones() {
+        let body = br#"{"project":{"id":"velocity","name":"Velocity"},"versions":{
+            "4.0.0":["4.3.2-SNAPSHOT","4.3.1","4.3.0","4.2.1-SNAPSHOT","4.2.0"],
+            "3.0.0":["3.5.1","3.4.0"]}}"#;
+        assert_eq!(newer_velocity_versions(body, "4.2.1-SNAPSHOT").unwrap(), ["4.3.2-SNAPSHOT", "4.3.1", "4.3.0"]);
+        assert_eq!(newer_velocity_versions(body, "3.5.1").unwrap().len(), 5, "groups are read in document order");
+        assert!(newer_velocity_versions(body, "4.3.2-SNAPSHOT").unwrap().is_empty());
+        assert_eq!(newer_velocity_versions(body, "9.9.9").unwrap_err(), "CoreSourceVersionUnlisted");
+        let other = String::from_utf8_lossy(body).replace("\"id\":\"velocity\"", "\"id\":\"paper\"");
+        assert_eq!(newer_velocity_versions(other.as_bytes(), "4.2.0").unwrap_err(), "CoreCatalogInvalid");
+
+        let current = profile("VELOCITY", "4.2.1-SNAPSHOT", "43", LOCAL);
+        let fetch_body = |_: &str, _: &str| Ok(body.to_vec());
+        let builds = |url: &str, _: &str| {
+            assert_eq!(url, "https://fill.papermc.io/v3/projects/velocity/versions/4.3.1/builds");
+            Ok(json!([
+                build(46, "ALPHA", &"f".repeat(64), Some(&format!("https://fill-data.papermc.io/v1/objects/{}/velocity-4.3.1-46.jar", "f".repeat(64)))),
+                build(45, "STABLE", CANDIDATE, Some(&format!("https://fill-data.papermc.io/v1/objects/{CANDIDATE}/velocity-4.3.1-45.jar"))),
+            ]))
+        };
+        let (target, url, _, stable) = velocity_target_with(&current, "4.3.1", TEST_AGENT, &fetch_body, &builds).unwrap();
+        assert_eq!((target.minecraft.as_str(), target.build.as_str(), target.sha256.as_str(), stable), ("4.3.1", "45", CANDIDATE, true));
+        assert!(url.ends_with("/velocity-4.3.1-45.jar"));
+        for older in ["4.2.0", "4.2.1-SNAPSHOT", "3.5.1"] {
+            assert_eq!(velocity_target_with(&current, older, TEST_AGENT, &fetch_body, &builds).err().as_deref(), Some("CoreTargetVersionNotNewer"));
         }
     }
 
@@ -1437,7 +2098,7 @@ mod tests {
                 build(230, "STABLE", CANDIDATE, None),
             ]))
         });
-        let row = result("target", &existing, &ambiguous);
+        let row = result("target", &existing, &ambiguous, None);
         assert_eq!(row["reason"], "CoreSourceUnverifiedCandidate");
         assert!(row.get("candidate").is_none());
     }

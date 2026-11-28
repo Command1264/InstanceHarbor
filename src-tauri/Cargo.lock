@@ -1507,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "instanceharbor"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -1517,6 +1517,8 @@ dependencies = [
  "tauri-build",
  "toml 1.1.5+spec-1.1.0",
  "tray-icon",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

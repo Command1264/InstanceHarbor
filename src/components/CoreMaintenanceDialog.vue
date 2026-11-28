@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { errorText, manage, type CoreSource } from '../manager'
-import { formatDisplayTime, useAppLanguage, type TimeFormat } from '../i18n'
+import { invoke } from '@tauri-apps/api/core'
+import { errorText, manage, manageCoreWithProgress, type CoreSource } from '../manager'
+import type { CoreUpdateProgress } from '../core-progress'
+import CoreUpdateProgressBar from './CoreUpdateProgressBar.vue'
+import VelocityVersionDialog from './VelocityVersionDialog.vue'
+import { formatDisplayTime, isMessageId, useAppLanguage, type TimeFormat } from '../i18n'
 import { coreBlockedMessage, coreDiagnosticText } from '../core-diagnostics'
 import { coreBuildText, coreVersionText } from '../core-display'
 import OperationButton from './OperationButton.vue'
 import PathPickerButton from './PathPickerButton.vue'
+import { pageHidden } from '../page-visibility'
 const props = defineProps<{
   name: string
   cachedSource?: CoreSource
@@ -14,7 +19,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 type Profile = { family: string; minecraft: string; build: string }
-type State = { installed: Profile | null; identified?: Profile | null; currentSha256: string; prepared?: (Profile & { sha256: string }) | null; pending: { request: string } | null; backups: { id: string; profile: Profile }[]; canWrite: boolean; reason?: string | null }
+type State = { installed: Profile | null; identified?: Profile | null; currentSha256: string; prepared?: (Profile & { sha256: string }) | null; pending: { request: string } | null; backups: { id: string; profile: Profile; crossVersion?: boolean; renameTo?: string | null }[]; coreFile?: string; canWrite: boolean; reason?: string | null }
 type Action = 'core-install-latest' | 'core-install' | 'core-restore' | 'core-reconcile'
 const dialog = ref<HTMLDialogElement>()
 const confirm = ref<HTMLDialogElement>()
@@ -27,7 +32,22 @@ const source = computed(() => {
   return snapshot?.sha256 && state.value && snapshot.sha256 !== state.value.currentSha256 ? undefined : snapshot
 })
 const candidate = computed(() => source.value?.candidate ?? state.value?.prepared)
-const prepared = computed(() => !!candidate.value && candidate.value.sha256 === state.value?.prepared?.sha256)
+const prepared = computed(() => !!candidate.value?.sha256 && candidate.value.sha256 === state.value?.prepared?.sha256)
+// A Purpur candidate is named by the official MD5 of its build (#41).
+const candidateMd5 = computed(() => {
+  const value = candidate.value
+  return value && 'md5' in value ? value.md5 : undefined
+})
+// A verified Velocity proxy can also move to another Velocity version (#41).
+const velocityVersion = ref<InstanceType<typeof VelocityVersionDialog>>()
+const velocity = computed(() => state.value?.installed?.family?.toUpperCase() === 'VELOCITY')
+async function versionChanged() {
+  manualSource.value = undefined
+  await read()
+  emit('changed')
+}
+const purpurCheck = computed(() => source.value?.verification === 'purpurMd5'
+  || [state.value?.installed?.family, state.value?.identified?.family].some(family => family?.toUpperCase() === 'PURPUR'))
 const path = ref('')
 // An unverified core shows the version its JAR states, marked as an offline reading.
 const currentVersion = computed(() => {
@@ -42,6 +62,9 @@ const error = ref('')
 const checking = ref(false)
 const busy = ref(false)
 const confirming = ref(false)
+// The step the running install or restore reported last (#60).
+const step = ref<CoreUpdateProgress>()
+const reused = ref(false)
 const { locale, t } = useAppLanguage()
 const lastRequest = ref<string>()
 const copyFeedback = ref<'copied'|'failed'>()
@@ -70,27 +93,48 @@ async function copyDiagnostics() {
 const sourceTime = computed(() => source.value?.checkedAt
   ? formatDisplayTime(source.value.checkedAt, locale.value, props.timeFormat) : t('components.coreMaintenance.notChecked'))
 function sourceStatus(value: CoreSource | undefined) {
-  if (value?.status === 'NativeBehind' && typeof value.nativeVersion?.behind === 'number') {
-    const count = new Intl.NumberFormat(locale.value).format(value.nativeVersion.behind)
-    return t('core.source.nativeBehind', { count })
+  if (value?.status === 'BuildAvailable') {
+    return value.localBuild && value.remoteBuild
+      ? t('core.source.buildAvailableBuilds', { current: value.localBuild, latest: value.remoteBuild })
+      : t('core.source.buildAvailable')
   }
   if (value?.status === 'UpdateAvailable') return t('core.source.updateAvailable')
   if (value?.status === 'Current') return t('core.source.current')
   if (value?.status === 'NoStableBuild') return t('core.source.noStableBuild')
 }
 const statusText = computed(() => (prepared.value ? t('core.source.prepared') : result.value) || sourceStatus(source.value) || t('components.coreMaintenance.notChecked'))
-const primaryEnabled = computed(() => state.value?.canWrite === true
-  && (!!candidate.value || !source.value || state.value.installed?.family==='SPIGOT'))
+function reasonText(reason: string) {
+  const id = `activity.reason.${reason}`
+  return isMessageId(id) ? t(id) : errorText(reason)
+}
+// Spigot is built locally with BuildTools, so it is only checked, never updated here (#75).
+const spigot = computed(() => (state.value?.installed ?? state.value?.identified)?.family.toUpperCase() === 'SPIGOT')
+const latestMinecraftText = computed(() => {
+  const latest = source.value?.latestMinecraft
+  if (!latest) return ''
+  if (latest.status === 'Same') return t('core.source.spigot.latestSame', { version: source.value?.minecraft ?? '' })
+  if (latest.status === 'Newer') return t('core.source.spigot.latestNewer', { build: latest.build ?? '' })
+  return t('core.source.spigot.latestUnknown', { reason: reasonText(latest.reason ?? '') })
+})
+const linkError = ref('')
+async function openBuildTools() {
+  linkError.value = ''
+  try { await invoke('open_about_link', { link: 'buildtools' }) }
+  catch (failure) { linkError.value = t('core.source.spigot.linkFailed', { reason: errorText(failure) }) }
+}
+const primaryEnabled = computed(() => !spigot.value && state.value?.canWrite === true
+  && (!!candidate.value || !source.value))
 // Why Update core is disabled, shown in the dialog itself and not only as a tooltip.
-const reasonText = computed(() => {
+const blockedReasonText = computed(() => {
   const reason = state.value?.reason
   if (!reason) return ''
   const id = coreBlockedMessage(reason)
   return id ? t(id) : errorText(reason)
 })
-const blockedText = computed(() => primaryEnabled.value || !reasonText.value ? ''
-  : t('components.coreMaintenance.blockedReason', { reason: reasonText.value }))
-const choice = ref<{ action: Action; backup?: string; current?: string; candidateHash?: string; candidateBuild?: string }>()
+const blockedText = computed(() => spigot.value ? t('core.source.spigot.buildTools')
+  : primaryEnabled.value || !blockedReasonText.value ? ''
+  : t('components.coreMaintenance.blockedReason', { reason: blockedReasonText.value }))
+const choice = ref<{ action: Action; backup?: string; current?: string; candidateHash?: string; candidateBuild?: string; md5?: boolean; crossVersion?: boolean; renameTo?: string | null }>()
 async function read(quiet = false) {
   try { state.value = await manage<State>(['core-state', props.name], 'background') }
   catch (failure) { if (!quiet && !error.value) error.value = errorText(failure) }
@@ -99,7 +143,7 @@ let refresh: number | undefined
 let progressTimer: number | undefined
 onMounted(() => {
   refresh = window.setInterval(() => {
-    if (dialog.value?.open && !busy.value && !checking.value && !confirm.value?.open) void read(true)
+    if (!pageHidden() && dialog.value?.open && !busy.value && !checking.value && !confirm.value?.open) void read(true)
   }, 5000)
 })
 onUnmounted(() => {
@@ -121,9 +165,7 @@ async function check() {
     }
     if (checked && checked.status !== 'Unknown') manualSource.value = {...checked,checkedAt:reply.checkedAt}
     result.value = sourceStatus(checked) ?? t('components.coreMaintenance.sourceUnavailable')
-    if (checked?.reason === 'CoreSourceSpigotLocalRefsUnverified') error.value = t('core.source.spigotRefsUnverified')
-    else if (checked?.reason === 'CoreSourceSpigotNativeCheckFailed') error.value = t('core.source.spigotNativeFailed')
-    else if (checked?.reason) error.value = errorText(checked.reason)
+    if (checked?.reason) error.value = reasonText(checked.reason)
   } catch (failure) {
     if (!dialog.value?.open || name !== props.name) return
     result.value = t('components.coreMaintenance.checkFailed')
@@ -132,8 +174,13 @@ async function check() {
 }
 function ask(action: Action, backup?: string) {
   if (busy.value) return
+  const saved = state.value?.backups.find(item=>item.id===backup)
   choice.value = {action,backup,current:state.value?.currentSha256,
-    candidateHash:candidate.value?.sha256,candidateBuild:candidate.value?.build}
+    crossVersion:saved?.crossVersion===true,
+    // The new file name of an official name (#112).
+    renameTo:action==='core-restore' ? saved?.renameTo : action==='core-install-latest' ? source.value?.renameTo : undefined,
+    candidateHash:candidate.value?.sha256 ?? candidateMd5.value,candidateBuild:candidate.value?.build,
+    md5:!candidate.value?.sha256 && !!candidateMd5.value}
   confirm.value?.showModal()
 }
 function primaryAction() {
@@ -166,8 +213,15 @@ async function apply() {
     progress.value?.showModal()
     progress.value?.focus()
   }, 250)
+  step.value = undefined
+  reused.value = false
   try {
-    const outcome = await manage<{ outcome: string }>(args)
+    const outcome = selected.action === 'core-reconcile'
+      ? await manage<{ outcome: string }>(args)
+      : await manageCoreWithProgress<{ outcome: string }>(args, update => {
+        step.value = update
+        if (update.phase === 'reusing') reused.value = true
+      })
     result.value = outcome.outcome === 'applied' ? t('components.coreMaintenance.verified') : t('components.coreMaintenance.notReplaced')
     manualSource.value = undefined
     emit('changed')
@@ -179,6 +233,7 @@ async function apply() {
     progress.value?.close()
     confirming.value = false
     busy.value = false
+    step.value = undefined
   }
 }
 function close() { if (!busy.value) { dialog.value?.close(); emit('close') } }
@@ -192,20 +247,28 @@ defineExpose({ open: () => { dialog.value?.showModal(); void read() } })
       <dt>{{ t('components.coreMaintenance.latestVersion') }}</dt><dd>{{ (source?.remoteBuild ?? candidate?.build) ? coreBuildText(source?.remoteBuild ?? candidate?.build ?? '') : t('components.coreMaintenance.notChecked') }}</dd>
       <dt>{{ t('components.coreMaintenance.checkedAt') }}</dt><dd>{{ sourceTime }}</dd>
       <dt>{{ t('components.coreMaintenance.updateStatus') }}</dt><dd role="status">{{ statusText }}</dd>
+      <template v-if="spigot && latestMinecraftText">
+        <dt>{{ t('core.source.spigot.latestMinecraft') }}</dt><dd>{{ latestMinecraftText }}</dd>
+      </template>
+      <template v-if="purpurCheck"><dt>{{ t('components.coreMaintenance.verification') }}</dt><dd>{{ t('components.coreMaintenance.purpurMd5') }}</dd></template>
     </dl>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <p v-if="blockedText" id="core-update-blocked" class="hint" role="status">{{ blockedText }}</p>
+    <p v-if="spigot"><button type="button" @click="openBuildTools">{{ t('core.source.spigot.buildToolsLink') }}</button></p>
+    <p v-if="linkError" class="form-error" role="alert">{{ linkError }}</p>
     <div class="core-dialog-actions">
       <button class="primary" :disabled="!primaryEnabled" :title="blockedText || undefined" :aria-describedby="blockedText ? 'core-update-blocked' : undefined"
-        @click="primaryAction">{{ candidate ? t('components.coreMaintenance.update') : t('components.coreMaintenance.chooseLocal') }}</button>
+        @click="primaryAction">{{ candidate || spigot ? t('components.coreMaintenance.update') : t('components.coreMaintenance.chooseLocal') }}</button>
       <OperationButton :label="t('components.coreMaintenance.check')" :busy-label="t('action.checkingUpdates')" :busy="checking" :disabled="busy" @click="check" />
       <button @click="diagnostics?.showModal()">{{ t('components.coreMaintenance.diagnostics') }}</button>
       <button autofocus @click="close">{{ t('action.close') }}</button>
+      <button v-if="velocity" class="core-dialog-wide" :disabled="!state?.canWrite || busy" @click="velocityVersion?.open()">{{ t('components.velocityVersion.open') }}</button>
     </div>
   </dialog>
+  <VelocityVersionDialog ref="velocityVersion" :name="name" @changed="versionChanged" />
   <dialog ref="diagnostics" aria-labelledby="core-diagnostics-title">
       <h2 id="core-diagnostics-title">{{ t('components.coreMaintenance.diagnostics') }}</h2>
-      <p v-if="reasonText" class="hint">{{ reasonText }}</p>
+      <p v-if="blockedReasonText" class="hint">{{ blockedReasonText }}</p>
       <p v-if="result" role="status">{{ result }}</p>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
       <div class="field">
@@ -218,7 +281,7 @@ defineExpose({ open: () => { dialog.value?.showModal(); void read() } })
       </div>
       <div class="field"><label for="local-core-sha256">SHA-256</label><input id="local-core-sha256" v-model.trim="sha" name="local-core-sha256" autocomplete="off" spellcheck="false"></div>
       <button :disabled="!state?.canWrite || !path || !/^[0-9a-f]{64}$/i.test(sha)" @click="ask('core-install')">{{ t('components.coreMaintenance.update') }}</button>
-      <ul v-if="state?.backups.length"><li v-for="backup in state.backups" :key="backup.id">{{ coreBuildText(backup.profile.build) }} <button :disabled="!state.canWrite" @click="ask('core-restore',backup.id)">{{ t('components.coreMaintenance.restore') }}</button></li></ul>
+      <ul v-if="state?.backups.length"><li v-for="backup in state.backups" :key="backup.id">{{ backup.crossVersion ? coreVersionText(backup.profile) : coreBuildText(backup.profile.build) }} <button :disabled="!state.canWrite" @click="ask('core-restore',backup.id)">{{ t('components.coreMaintenance.restore') }}</button></li></ul>
       <details v-if="state" class="detail-section">
         <summary>{{ t('core.diagnostics.show') }}</summary>
         <pre class="selectable" tabindex="0" :aria-label="t('core.diagnostics.show')" translate="no">{{ diagnosticText }}</pre>
@@ -234,6 +297,9 @@ defineExpose({ open: () => { dialog.value?.showModal(); void read() } })
   <dialog ref="confirm" class="compact" aria-labelledby="core-confirm-title" @cancel="busy && $event.preventDefault()">
     <h2 id="core-confirm-title">{{ choice?.action==='core-restore'?t('components.coreMaintenance.restoreTitle'):choice?.action==='core-reconcile'?t('components.coreMaintenance.reconcileTitle'):t('components.coreMaintenance.update') }}</h2>
     <p v-if="choice?.action==='core-install-latest' && choice.candidateBuild">{{ t('components.coreMaintenance.targetBuild', { build: choice.candidateBuild }) }}</p>
+    <p v-if="choice?.action==='core-install-latest' && choice.md5">{{ t('components.coreMaintenance.purpurMd5Note') }}</p>
+    <p v-if="choice?.renameTo">{{ t(choice.action==='core-restore' ? 'components.coreMaintenance.restoreName' : 'components.coreMaintenance.renameTo', { name: choice.renameTo }) }}</p>
+    <p v-if="choice?.action==='core-restore' && choice.crossVersion">{{ t('components.velocityVersion.restoreNote') }}</p>
     <p>{{ t('components.coreMaintenance.backupNote') }}</p>
     <div class="dialog-actions">
       <button autofocus :disabled="busy" @click="confirm?.close()">{{ t('action.cancel') }}</button>
@@ -241,10 +307,12 @@ defineExpose({ open: () => { dialog.value?.showModal(); void read() } })
     </div>
   </dialog>
   <dialog ref="progress" class="compact" tabindex="-1" aria-labelledby="core-progress-title" @cancel.prevent @keydown.esc.stop.prevent>
-    <h2 id="core-progress-title">{{ t('components.coreMaintenance.progressTitle') }}</h2><p>{{ t('components.coreMaintenance.progressBody') }}</p><progress :aria-label="t('components.coreMaintenance.progressLabel')"></progress>
+    <h2 id="core-progress-title">{{ t('components.coreMaintenance.progressTitle') }}</h2><p>{{ t('components.coreMaintenance.progressBody') }}</p>
+    <CoreUpdateProgressBar :progress="step" :reused="reused" fallback="components.coreMaintenance.progressLabel" />
   </dialog>
 </template>
 <style scoped>
 .core-path-editor { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
 .core-dialog-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
+.core-dialog-wide { grid-column: 1 / -1; }
 </style>

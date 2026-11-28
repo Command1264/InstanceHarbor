@@ -12,6 +12,7 @@ import { managerMessages } from './messages/manager.ts'
 import { componentsMessages } from './messages/components.ts'
 import { policyMessages } from './messages/policy.ts'
 import { consoleMessages } from './messages/console.ts'
+import { profilesMessages } from './messages/profiles.ts'
 
 export { consoleTitleTokens }
 export const defaultConsoleTitleTemplate = '{instance}'
@@ -168,6 +169,9 @@ const baseMessages = {
   'appearance.purple': ['紫色', 'Purple'],
   'appearance.selectionSample': ['已選取的實例', 'Selected instance'],
   'appearance.pathSeparator': ['Windows 路徑分隔符', 'Windows path separator'],
+  'appearance.fastOpen': ['快速開啟', 'Fast open'],
+  'appearance.fastOpenToggle': ['按 ✕ 時只隱藏視窗，下次開啟立即顯示', 'X only hides the window, so the next open shows it at once'],
+  'appearance.fastOpenHint': ['關閉時，每次開啟都要重新啟動 GUI（實測約 0.8 秒）。開啟時，按 ✕ 後 GUI 留在背景，下次開啟約 0.1 秒；隱藏期間頁面暫停更新、幾乎不用 CPU，但仍占用記憶體（實測隱藏時約 165 MB，顯示時約 200 MB）。隱藏超過 30 分鐘會自動結束；系統匣的「結束」與安裝更新也會結束它。', 'When off, each open starts the GUI again (about 0.8 s measured). When on, X leaves the GUI in the background and the next open takes about 0.1 s; while hidden its page stops updating and uses almost no CPU, but it keeps its memory (about 165 MB hidden, 200 MB shown, measured). It ends after 30 minutes hidden; Quit in the notification area and installing an update also end it.'],
   'appearance.forwardSlash': ['正斜線 /', 'Forward slash /'],
   'appearance.backslash': ['反斜線 \\', 'Backslash \\'],
   'appearance.unavailable': ['目前無法核對已儲存的外觀設定。請回實例頁按「重新核對」。', 'Could not verify saved appearance settings. Return to Instances and select Refresh.'],
@@ -414,9 +418,23 @@ const baseMessages = {
   'activity.action.core-reconcile': ['核對核心維護', 'Check core maintenance'],
   'activity.action.core-batch-install': ['批次核心更新', 'Batch core update'],
   'activity.action.world-live-rule': ['套用遊戲規則', 'Apply game rule'],
-  'core.source.spigotRefsUnverified': ['已查到同版本的發布資訊。請從備份與診斷核對本機核心的來源。', 'Release information is available. Verify the installed JAR under Backups and Diagnostics.'],
-  'core.source.spigotNativeFailed': ['原生版本核對暫時失敗。請檢查連線，再重新檢查更新。', 'The native version check failed. Check your connection, then check for updates again.'],
-  'core.source.nativeBehind': ['原生版本檢查顯示落後 {count} 個提交', 'Native version check reports {count} commits behind'],
+  'core.source.buildAvailable': ['有新建置', 'New build available'],
+  'core.source.buildAvailableBuilds': ['有新建置（目前 {current}、最新 {latest}）', 'New build available (current {current}, latest {latest})'],
+  'core.source.spigot.latestMinecraft': ['最新 Minecraft 版本', 'Newest Minecraft version'],
+  'core.source.spigot.latestSame': ['此伺服器的版本（{version}）就是 Spigot 目前最新的版本', 'This server’s version ({version}) is Spigot’s newest version'],
+  'core.source.spigot.latestNewer': ['Spigot 已支援更新的 Minecraft 版本（Jenkins 建置 {build}）。跨版本更新會影響世界與插件相容性，請自行評估。', 'Spigot supports a newer Minecraft version (Jenkins build {build}). Moving to another version affects world and plugin compatibility, so decide that yourself.'],
+  'core.source.spigot.latestUnknown': ['無法讀取：{reason}', 'Could not read it: {reason}'],
+  'core.source.spigot.buildTools': ['Spigot 沒有官方下載，「更新核心」無法使用。請用 BuildTools 自行建置新核心，再於「備份與診斷」選擇本機核心。', 'Spigot has no official download, so Update core is not available. Build a new core with BuildTools, then choose it as a local core under Backups and diagnostics.'],
+  'core.source.spigot.buildToolsLink': ['BuildTools 官方說明', 'BuildTools guide'],
+  'core.source.spigot.linkFailed': ['無法開啟連結：{reason}', 'Could not open the link: {reason}'],
+  'activity.reason.CoreSourceSpigotRevisionUnreadable': ['無法比對：核心檔沒有可讀的 Spigot 與 CraftBukkit 版本（Implementation-Version）', 'Cannot compare: the core file states no readable Spigot and CraftBukkit revision (Implementation-Version)'],
+  'activity.reason.CoreSourceSpigotVersionMissing': ['無法比對：Spigot 官方來源沒有這個 Minecraft 版本的版本檔', 'Cannot compare: Spigot’s official source has no file for this Minecraft version'],
+  'activity.reason.CoreSourceInvalidSpigotRefs': ['無法比對：Spigot 官方版本檔的格式不符', 'Cannot compare: Spigot’s official version file has an unexpected format'],
+  'activity.reason.CoreSourceInvalidJson': ['檢查失敗：更新來源回應的格式不符', 'Check failed: the update source replied in an unexpected format'],
+  'activity.reason.CoreSourceRefused': ['檢查失敗：更新來源拒絕了這次連線', 'Check failed: the update source refused the request'],
+  'activity.reason.CoreSourceTimeout': ['檢查失敗：連線逾時', 'Check failed: the connection timed out'],
+  'activity.reason.CoreSourceTransportError': ['檢查失敗：無法連線到更新來源，請檢查網路', 'Check failed: could not reach the update source. Check your network.'],
+  'activity.reason.CoreSourceHttpError': ['檢查失敗：更新來源回報錯誤', 'Check failed: the update source reported an error'],
   'core.source.updateAvailable': ['有更新可用', 'Update available'],
   'core.source.current': ['已是最新', 'Up to date'],
   'core.source.noStableBuild': ['沒有穩定版', 'No stable build'],
@@ -438,6 +456,7 @@ const baseMessages = {
   'core.batch.notStopped': ['已略過，請先正常停止', 'Skipped. Stop the server gracefully first.'],
   'core.batch.operationPending': ['已略過，請等候目前的實例操作完成', 'Skipped. Wait for the current instance operation to finish.'],
   'core.batch.updateTo': ['可更新至 Build {build}', 'Can update to Build {build}'],
+  'core.batch.updateToPurpur': ['可更新至 Build {build}（以官方 MD5 核對）', 'Can update to Build {build} (checked against the official MD5)'],
   'core.batch.check': ['檢查更新', 'Check for updates'],
   'core.batch.checking': ['正在核對更新', 'Checking for updates'],
   'core.batch.confirm': ['確認更新', 'Confirm update'],
@@ -456,6 +475,15 @@ const baseMessages = {
   'core.batch.Unconfirmed': ['結果未確認，請至核心維護核對', 'Outcome unconfirmed. Check Core Maintenance.'],
   'core.batch.Cancelled': ['已取消', 'Canceled'],
   'core.batch.close': ['關閉', 'Close'],
+  'core.batch.itemProgress': ['{name}：{step}', '{name}: {step}'],
+  'core.progress.checking': ['正在核對更新來源', 'Checking the update source'],
+  'core.progress.downloading': ['正在下載核心', 'Downloading the core'],
+  'core.progress.reusing': ['使用已下載的核心', 'Using the downloaded core'],
+  'core.progress.verifying': ['正在核對 SHA-256', 'Verifying SHA-256'],
+  'core.progress.backingUp': ['正在備份目前的核心', 'Backing up the current core'],
+  'core.progress.replacing': ['正在替換核心', 'Replacing the core'],
+  'core.progress.bytes': ['{received} / {total} MB', '{received} / {total} MB'],
+  'core.progress.bytesUnknownTotal': ['已下載 {received} MB', '{received} MB downloaded'],
   'activity.action.world-first-ready': ['套用首次啟動規則', 'Apply first start rules'],
   'activity.action.world-live-time': ['設定世界時間', 'Set world time'],
   'activity.action.remove-management': ['移除管理', 'Remove from management'],
@@ -487,6 +515,7 @@ const baseMessages = {
   'activity.reason.CoreIdentityChanged': ['核心身分已變更，請重新檢查更新', 'The core identity changed. Check for updates again.'],
   'activity.reason.CoreTargetUnavailable': ['找不到已登記實例，請重新核對實例清單', 'The registered instance could not be found. Refresh the instance list.'],
   'activity.reason.InstanceNotConfirmedStopped': ['實例尚未確認停止，請重新核對狀態', 'The instance has not been confirmed stopped. Refresh its status.'],
+  'activity.reason.CoreArtifactDigestMismatch': ['下載的核心與官方雜湊不符，這台未更新', 'The downloaded core did not match the official hash. This instance was not updated.'],
   'activity.reason.CoreCandidateUnverified': ['無法核對候選核心，請重新檢查更新', 'The update candidate could not be verified. Check for updates again.'],
   'console.scrollback': ['終端輸出捲動', 'Terminal scrollback'],
   'console.tabs': ['伺服器後台', 'Server consoles'],
@@ -505,6 +534,7 @@ const baseMessages = {
   'console.pasteConfirm': ['仍要貼上', 'Paste anyway'],
   'console.disconnected': ['終端連線中斷，正在等待原工作階段。', 'Terminal disconnected. Waiting for the original session.'],
   'recovery.heading': ['復原金鑰', 'Recovery key'],
+  'recovery.retiring': ['復原金鑰將在之後的版本移除。新啟動的伺服器不再使用金鑰；正常停止再啟動後，伺服器就不再依賴金鑰。仍在執行、啟動時已綁定金鑰的伺服器，可在下方「執行中工作階段」接管。金鑰檔與備份檔不會被自動刪除。', 'The recovery key will be removed in a later version. Servers started from now on do not use it; after a normal stop and start, a server no longer depends on the key. A server that is still running and was bound to the key when it started can be taken over under Running sessions below. Key and backup files are not deleted automatically.'],
   'recovery.noConnection': ['連線後可管理復原金鑰。', 'Connect to the management service to manage the recovery key.'],
   'recovery.reading': ['正在核對金鑰', 'Checking the key'],
   'recovery.none': ['目前工作區尚未登記復原金鑰。', 'This workspace has no registered recovery key.'],
@@ -627,7 +657,7 @@ const baseMessages = {
   'instance.state.stateUnconfirmed': ['狀態無法核對', 'State unverified'],
 } as const satisfies Record<string, readonly [string, string]>
 
-const messageGroups = [baseMessages, appMessages, instancesMessages, settingsMessages, managerMessages, componentsMessages, policyMessages, consoleMessages] as const
+const messageGroups = [baseMessages, appMessages, instancesMessages, settingsMessages, managerMessages, componentsMessages, policyMessages, consoleMessages, profilesMessages] as const
 const messages = {
   ...baseMessages,
   ...appMessages,
@@ -637,6 +667,7 @@ const messages = {
   ...componentsMessages,
   ...policyMessages,
   ...consoleMessages,
+  ...profilesMessages,
 }
 
 export function duplicateMessageIds(): string[] {

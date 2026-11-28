@@ -1,13 +1,13 @@
-# InstanceHarbor Windows 1.1.0
+# InstanceHarbor Windows 1.2.0
 
-新候選使用 `build-product.ps1` 建置並核對內嵌 Vite 資產；`launch-product.ps1` 只開啟本次已核對的隔離 Agent 工作區。
+新候選使用 `packaging/build-product.ps1` 建置並核對內嵌 Vite 資產；`scripts/launch-product.ps1` 只開啟本次已核對的隔離 Agent 工作區。
 舊的 `preview/` 與無框架 `index.html` 保留為純模擬對照，不會自動切換到真實控制。
 
 本專案是 Windows 第一版功能候選。Vue／Tauri 與 PowerShell 呼叫的 Rust CLI 使用相同的 Rust 管理入口。分開執行的 Rust Host 持有 Java 的標準輸入與日誌。GUI 或 CLI 退出後，Host 仍能持有原程序。重新核對使用 run ID、PID、Windows 程序建立時間和本機 TCP 監聽者。正常停止經有期限的 Named Pipe，驗證雙方程序身分。重啟需先確認原 Java 和 Host 退出、正常結束且埠已釋放。
 
 ## 建置與隔離驗證
 
-`build-product.ps1` 經 `resolve-npm.ps1` 在 PATH 上尋找 npm，`npm.cmd`（官方安裝）與 `npm.exe`（mise 等版本管理工具的 shim）都可用；找不到時會提示安裝 Node.js 或檢查 PATH，腳本不會修改 PATH。解析邏輯的測試：`Invoke-Pester ./tests/resolve-npm.Tests.ps1`。
+`packaging/build-product.ps1` 經 `packaging/resolve-npm.ps1` 在 PATH 上尋找 npm，`npm.cmd`（官方安裝）與 `npm.exe`（mise 等版本管理工具的 shim）都可用；找不到時會提示安裝 Node.js 或檢查 PATH，腳本不會修改 PATH。解析邏輯的測試：`Invoke-Pester ./tests/resolve-npm.Tests.ps1`。
 
 在 repository 根目錄執行下列命令。驗證腳本使用 SHA-256 核對 Paper 26.3 build 205 和 Mojang 依賴，唯讀取用既有 JAR 快取。所有新工作區和證據寫入根目錄的 .evidence。
 
@@ -15,17 +15,150 @@
 npm ci --offline
 npm run build
 cargo build --offline --locked --manifest-path src-tauri/Cargo.toml
-./launch-acceptance.ps1
+./scripts/launch-acceptance.ps1
 ```
 
-驗證器建立一台實例，驗證重試，移除管理登記，再重新匯入原目錄。它模擬其他程序占用埠，啟動 Paper 至 Done，關閉與重開原生 Tauri，從 GUI 發出重啟，最後經 CLI 正常停止並確認埠釋放。已驗證的工作區可直接用 launch-acceptance.ps1 開啟。啟動 GUI 本身只讀取清單。
+驗證器建立一台實例，驗證重試，移除管理登記，再重新匯入原目錄。它模擬其他程序占用埠，啟動 Paper 至 Done，關閉與重開原生 Tauri，從 GUI 發出重啟，最後經 CLI 正常停止並確認埠釋放。已驗證的工作區可直接用 scripts/launch-acceptance.ps1 開啟。啟動 GUI 本身只讀取清單。
+
+## CI（GitHub Actions）
+
+`.github/workflows/ci.yml` 在 PR 到 `develop` 與 push 到 `develop` 時執行，矩陣為 Windows x64（`windows-latest`，
+`x86_64-pc-windows-msvc`）與 Windows ARM64（`windows-11-arm`，`aarch64-pc-windows-msvc`），兩者都在原生主機上建置與測試。
+權限只有 `contents: read`，不使用 secret，不發行、不簽章、不合併。
+
+步驟依序為：`npm ci`、`npx vue-tsc --noEmit`、`npx vite build`、`npx vite build --mode development-channel --outDir dist-dev`、
+`node --test src/*.test.mjs`、`node --test scripts/*.test.mjs`、`cargo test --locked`、
+`cargo test --locked --features development-channel`、`cargo clippy --locked --all-targets` 與基線比較，
+最後是兩種架構各自的封裝檢查（#66，見下方「封裝檢查」）。
+任一步失敗就停在該步；兩個平台各自跑完（`fail-fast: false`）。測試不重試，負載下不穩定的測試失敗時保留紀錄，另開 Issue 處理。
+
+CI runner 與一般開發機有兩個差異，測試要能同時通過：
+
+- 系統語言是英文。依系統語言顯示的文字（前端 `tr()`、Rust 的 `DisplayLanguage::System`），
+  測試要自己固定語言或依目前語言判斷，不能假設是繁體中文。
+- `TEMP` 是 8.3 短路徑（`C:\Users\RUNNER~1\...`）。開發版測試只豁免系統暫存資料夾內的測試工作區，
+  而比對用的是長路徑，所以 workflow 先把 `TEMP`／`TMP` 展開成同一位置的長路徑。
+  不要改指到 `RUNNER_TEMP`（`D:`）：x64 上「檔案被其他程序開啟」類測試會失敗。
+
+版本固定：Rust `1.100.0`、Node.js `24.22.3`（皆已發布滿依賴冷卻期），第三方 Action 以 commit SHA 釘選並在註解寫版本。
+固定 Rust 版本是為了讓新的 stable 不會帶入基線外的新 clippy lint。升級 Rust 時同一個 PR 一併重產基線。
+
+### 封裝檢查（#66）
+
+測試之後，每個架構各自：
+
+1. 下載 NSIS 3.13 官方安裝程式與釘選的 ConPTY NuGet 套件，先比對 SHA-256（與
+   [windows-distribution-licenses.md](windows-distribution-licenses.md) 及 `packaging/console-runtime.json` 相同）才使用。
+   `windows-latest` 沒有 NSIS，`windows-11-arm` 只有舊版，所以兩邊都安裝 3.13 到 `RUNNER_TEMP`。
+2. 執行 `tests/verify-windows-setup-version.ps1`（Setup 的版本、範圍、架構規則與 WebView2 偵測）。
+3. 執行 `packaging/verify-ci-package.ps1 -Architecture <x64|arm64> -Install`：以 `build-product.ps1 -Release -Architecture`
+   建置，用**佔位授權檔**產出 `InstanceHarbor-<版本>-windows-<架構>.zip` 與 `-setup.exe`，檢查 ZIP 的 `manifest.json`
+   架構、ZIP 與 Setup（以 7-Zip 解開）內 `InstanceHarbor.exe`、`ihctl.exe`、`conpty.dll`、`OpenConsole.exe`
+   的 PE Machine（x64 為 `0x8664`，ARM64 為 `0xAA64`），再在 runner 上靜默為目前使用者安裝、核對登錄的
+   `Architecture`、執行 `ihctl --version`，最後靜默解除安裝。
+
+這些檔案只是建置檢查，帶佔位授權檔，不是發行版：不上傳成 artifact，也不放到 Release。
+`-Install` 會安裝與解除安裝，只在 CI runner 或 Windows Sandbox 這類用完即丟的環境使用。
+
+### 發行安裝包（`release-packages.yml`）
+
+`.github/workflows/release-packages.yml` 在 push 到 `release/**` 分支時執行，也可從 Actions 頁面手動執行
+（`workflow_dispatch`）；PR 到 `develop` 若改到這個 workflow、`verify-ci-package.ps1` 或 `prepare-windows-notices.py`
+也會執行，先證明改動可用。它用同一個 commit 在兩種原生 runner 上各產出一組可發布的安裝包，讓 x64 與 ARM64
+的四個檔案都來自同一份原始碼。這個工作流程不跑測試：發版分支從已通過 `ci.yml` 的 `develop` 分出。
+
+每個架構各自：
+
+1. 安裝釘選的 Rust 與 `rust-docs` 元件（Rust 授權原文來自 `share/doc/rust`），確認 Python 3.11 以上。
+2. 下載 NSIS 3.13、ConPTY NuGet 套件與 Windows Terminal 1.25.2733.0 x64 ZIP，各自比對釘選的 SHA-256。
+3. 執行 `tests/verify-windows-setup-version.ps1`。
+4. `cargo fetch --locked --target <三元組>` 後以 `packaging/prepare-windows-notices.py --target <三元組>`
+   產生**正式授權檔**（ARM64 的 Cargo 依賴與 x64 不同，所以各自產生）。
+5. 執行 `packaging/verify-ci-package.ps1 -NoticeDirectory <授權檔資料夾> -Install`：建置、檢查、靜默安裝與解除安裝。
+6. 把 ZIP 與 Setup 上傳成 artifact `InstanceHarbor-windows-<架構>`（保留 30 天），檔案大小與 SHA-256 寫在執行摘要。
+
+它不打 tag、不建 Release、不簽章。維護者下載兩個 artifact，核對執行摘要的 SHA-256，再把四個檔案附到 GitHub Release。
+ARM64 安裝包仍要在 ARM64 實機上啟動伺服器驗收，runner 只做靜默安裝。
+
+### clippy 基線
+
+`develop` 仍有既有的 clippy 警告，CI 不用 `-D warnings`，改為比較 `src-tauri/clippy-baseline.json`：
+`scripts/clippy-baseline.mjs` 讀取 `cargo clippy --message-format=json` 的輸出，以「lint 與檔案」計算警告數，
+同一位置在 lib 與測試目標重複回報只算一次。某組 lint 與檔案的數量超過基線就失敗；計數不看行號，
+所以改動造成既有警告換行不會失敗。數量比基線少時只提示，修掉警告後請重產基線讓它跟著降低：
+
+```powershell
+cd src-tauri
+cargo clippy --locked --all-targets --message-format=json > ../clippy.json
+cd ..
+node scripts/clippy-baseline.mjs check clippy.json
+node scripts/clippy-baseline.mjs write clippy.json
+Remove-Item clippy.json
+```
+
+`check` 只比較，`write` 以目前輸出覆寫基線檔；只在警告減少或升級 Rust 時執行 `write`，並在 PR 說明原因。
+
+### 在本機重現
+
+在 repository 根目錄依序執行（離線環境另加 `--offline`，Cargo 需能讀到已下載的 crate）：
+
+```powershell
+npm ci
+npx vue-tsc --noEmit
+npx vite build
+npx vite build --mode development-channel --outDir dist-dev
+node --test src/*.test.mjs
+node --test scripts/*.test.mjs
+cd src-tauri
+cargo +1.100.0 test --locked
+cargo +1.100.0 test --locked --features development-channel
+cargo +1.100.0 clippy --locked --all-targets --message-format=json > ../clippy.json
+cd ..
+node scripts/clippy-baseline.mjs check clippy.json
+```
+
+`cargo test` 與 `clippy` 需要先建好 `dist/` 與 `dist-dev/`，因為 Tauri 會在編譯時嵌入前端資產。
+本機沒有 `1.100.0` 工具鏈時可省略 `+1.100.0`，但較新的 clippy 可能多出基線外的 lint，結果以 CI 為準。
+ARM64 只在 CI 驗證，本機不需安裝 `aarch64-pc-windows-msvc` 目標。
 
 ## 驗收步驟
 
-1. 關閉可能仍開著的 2.0 驗收視窗，執行 launch-acceptance.ps1。選取 paper-agent，應顯示已停止。
+1. 關閉可能仍開著的 2.0 驗收視窗，執行 scripts/launch-acceptance.ps1。選取 paper-agent，應顯示已停止。
 2. 點啟動，應先看到原位處理回饋，接著出現 run 和監聽 PID。關閉並重新開啟 GUI，核對同一個 run。
 3. 點重新啟動。正常停止並啟動成功後，核對 run 已變更。點工作紀錄確認可查到作業。
 4. 最後點正常停止，確認清單回到已停止。如果出現工作階段未確認或停止逾時，保留現場並回報畫面與工作 ID。
+
+## 腳本位置
+
+repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.html`）與說明文件。腳本依用途分開放（#97）：
+
+| 資料夾 | 內容 |
+| --- | --- |
+| `packaging/` | 建置、核對與封裝：`build-product.ps1` 與它呼叫的 `resolve-npm.ps1`、`verify-no-local-paths.ps1`、`verify-app-icon.ps1`、`provision-console-runtime.ps1`、`save-release-symbols.ps1`；ConPTY 釘選紀錄 `console-runtime.json`；開發版圖示 `generate-development-icons.py`；發行封裝 `pack-windows.ps1`、`install-windows.ps1`、`pack-windows-setup.ps1`、`prepare-windows-notices.py`；CI 的封裝檢查 `verify-ci-package.ps1`；Setup 的 NSIS 腳本 `windows-setup.nsi` 與 `windows-setup-*.nsh`；ZIP 內附的 `WINDOWS-GETTING-STARTED.txt`；上游授權原文 `windows-upstream-notices/`。 |
+| `scripts/` | 啟動與維運：`launch-development.ps1`（`npm run dev`）、`launch-acceptance.ps1`、`launch-product.ps1`、`manage-recovery-backup.ps1`（#96 第 2 階段移除）。 |
+| `tests/` | 自動化測試的輔助檔與量測腳本，例如 `controlled-server.rs`、`verify-windows-setup-version.ps1`、`measure-*.ps1`。 |
+| `tests/acceptance/` | 需要真實程序、原生視窗或伺服器 JAR 的手動驗收腳本，見下一節。 |
+| `src/vendor/xterm/` | 原生後台視窗載入的 xterm.js 與 Unicode graphemes add-on，以及兩者的授權檔。 |
+
+腳本都以自己的位置找 repository 根目錄，可以從任何目前目錄執行。`scripts/launch-development.ps1` 的自動工作區仍以 checkout 根目錄計算，搬移前後使用同一個工作區。
+
+## 手動驗收腳本（tests/acceptance/）
+
+這些腳本不在 CI 執行。它們啟動真實的 ihctl、Host、Manager 或 GUI，只寫入指定的新證據資料夾或 checkout 根目錄的 `.evidence/`。需要伺服器 JAR 的腳本以 SHA-256 核對輸入，只讀取既有快取，不下載。執行檔預設取 `src-tauri/target/debug`，可用 `-BinaryDirectory` 指定。
+
+| 腳本 | 驗證內容 | 必要輸入與注意事項 |
+| --- | --- | --- |
+| `verify-agent-profile.ps1` | Agent 建服設定檔：準備、啟動、Manager 連線與未知設定檔的拒絕 | Paper 26.3、Mojang 依賴、Spigot、LuckPerms 與舊版 LuckPerms JAR |
+| `verify-agent-rebuild.ps1` | 以新版核心重建 Agent 實例並封存原始資料 | Java、新舊 Paper、Vanilla、LuckPerms JAR |
+| `verify-core-prefetch.ps1` | 核心檢查更新、安裝最新版與還原 | Java、Paper JAR、Mojang 依賴；`-Contact` 是查詢官方 API 時附上的聯絡資訊，會連線到 PaperMC |
+| `verify-world-live.ps1` | 綁定目前 run 的即時世界變更 | Paper 26.3 或 Folia 26.1.2（`-Profile`）、Mojang 依賴、Java |
+| `verify-batch-import.ps1 -ManagementFolders` | 新增管理資料夾：原生資料夾選擇器、預覽、回條與逐列導覽 | Java、Paper、Mojang、Velocity 與 Paper 依賴；呼叫同資料夾的 `verify-batch-import-window.mjs` 與 `verify-management-folder-picker.ps1`。不加 `-ManagementFolders` 的模式操作已移除的批次匯入對話框，目前無法通過 |
+| `verify-native-console.ps1 -Mode Fixture` | 原生後台視窗（xterm）的顯示與輸入；先核對 `-Runtime` 的 ConPTY 雜湊 | 證據資料夾必須是 `.evidence/native-console-<id>`；呼叫 `verify-resident-manager.ps1 -PrepareOnly` 與 `verify-native-console-window.mjs`。`-Mode Paper` 依賴已不存在的 `verify-resident-paper.ps1`，目前無法使用。已知問題：fixture 輸出 `Done` 後狀態沒有轉為 Listening，腳本在等待 150 秒後以 `ConPTY server not ready` 失敗 |
+| `verify-resident-manager.ps1` | 常駐 Manager、批次作業與故障注入（`-Fault`、`-MissingReceipt`、`-BatchLifecycle`） | 以 `tests/controlled-server.rs` 編譯測試替身，不需要伺服器 JAR；`-BatchLifecycle` 載入同資料夾的 `verify-batch-lifecycle.ps1` |
+| `verify-resident-batch-window.mjs` | GUI 的全部操作、多選重新啟動與重開後的工作紀錄 | 先執行 `verify-resident-manager.ps1 -PrepareOnly -Evidence <資料夾>`，再執行 `node tests/acceptance/verify-resident-batch-window.mjs <同一資料夾>` |
+| `verify-recovery-pin.ps1` | 復原金鑰 pin 的退場規則（#96 第 1 階段） | 測試替身；`-LegacyBinaryDirectory` 指定 1.1.0 以前的建置以驗證舊 run |
+| `verify-windows-package.ps1` | 便攜安裝器以真實執行檔與空工作區安裝、更新與回退 | `-FixtureRoot` 必須是新資料夾；舊版套件需同時提供 `-LegacyPackageSha256` |
+| `verify-windows-setup-scope.ps1` | Setup 的兩種安裝範圍（#38），在 Windows Sandbox 內，含 UAC | 已核對的發行版 ZIP、NSIS 3.13、測試替身 `-FakeServer`；`-Evidence` 必須是新資料夾。見「安裝範圍與位置」 |
 
 ## 系統匣
 
@@ -33,31 +166,157 @@ cargo build --offline --locked --manifest-path src-tauri/Cargo.toml
   GUI、CLI 或 Agent 啟動 Manager 時都會出現圖示，但不會開啟 GUI 視窗。
 - GUI 啟動後每 5 秒向自己工作區的 Manager 登記（`gui-attach`，只接受同一安裝的 GUI 程序），Manager 不在時會先啟動它。
   所以 GUI 開著時一定有圖示；Manager 中途被結束，下一次登記會再啟動它。
+  登記連續失敗時，間隔依序拉長為 10、20、40 秒，最長 60 秒，成功一次就回到 5 秒（`src-tauri/src/manager_attach.rs`）。
+  這樣 Manager 一直啟動失敗時，每個 GUI 每分鐘最多再啟動它一次。
 - 一個工作區最多一個圖示。開發版的提示文字以「InstanceHarbor Dev — <工作區資料夾名稱>」開頭，同時有多個工作區時可以分辨。
 - 圖示註冊時不帶提示文字，Manager 隨即補上。Windows 11 會把註冊時的提示文字當成圖示名稱，提示文字改變後
   名稱會變成「註冊時的文字 目前的文字」，產品名稱因此重複。現在名稱開頭多一個空白，不影響顯示。
 - 滑鼠停在圖示上會顯示執行中的伺服器台數，右鍵選單第一行也會顯示（每 5 秒更新，算法與清單的「可停止」相同）。
   選單文字依「語言與外觀」的語言設定。
 - 左鍵點圖示，或右鍵選「開啟 InstanceHarbor」，會以這個工作區開啟 GUI；GUI 已在執行時則叫回它的視窗。
-- 右鍵選「結束」會結束 Manager，並關閉已登記的 GUI 視窗。伺服器與 Host 是獨立程序，會繼續執行。
+- 右鍵選「結束」會結束 Manager，並關閉已登記的 GUI 視窗與伺服器後台視窗。伺服器與 Host 是獨立程序，會繼續執行。
   還有批次工作或核心更新在進行時，Manager 不結束，改為跳出說明，請等工作完成後再結束；這與 `manager-exit` 回報
   `ManagerHasActiveWork` 的條件相同。
   只要有伺服器不是「已停止」（包含啟動中、工作階段未定，或狀態讀不到），會先跳出確認（預設為「否」）。
   其中開啟自動重啟的伺服器會另外說明：自動重啟由 Manager 執行，
   結束後這些伺服器當機或意外結束不會自動重啟，要等 Manager 下次啟動才恢復。按「是」後會再核對一次批次工作。
   CLI 的 `manager-exit` 不詢問，只套用批次工作的條件。
-  CLI 的 `app-exit` 與「結束」同一套流程（結束 Manager 並關閉已登記的 GUI 視窗），同樣不詢問、只套用批次工作的條件；Setup 更新時使用它。
+  CLI 的 `app-exit` 與「結束」同一套流程（結束 Manager，關閉已登記的 GUI 視窗與伺服器後台視窗），同樣不詢問、只套用批次工作的條件；Setup 更新時使用它。
 - 「結束」只關閉仍是原登記程序的 GUI：`gui-attach` 記下 PID、Windows 程序建立時間與 GUI 執行檔路徑，
   送出關閉訊息前重新核對三者。GUI 已結束、PID 被其他程序重用，或執行檔不同時略過並清掉紀錄，避免把關閉訊息送給無關程式。
 - 「結束」失敗時，對話框顯示翻譯後的說明與 GUI 診斷紀錄資料夾；原始錯誤只以代碼寫入診斷紀錄（`manager-quit-failed`），不含路徑。
 - 按 GUI 視窗的 X 會結束 GUI 程序，Manager 與圖示留著。原本的「關閉視窗時縮到系統匣」設定已移除。
+- 快速開啟（#56，「語言與外觀」的「快速開啟」，`preferences.json` 的 `fastOpen`，預設關閉；關閉時不寫入檔案，舊版仍能讀取）：
+  開啟後按 X 只隱藏主視窗（`src-tauri/src/fast_open.rs`），WebView2 設為不可見並暫停（`TrySuspend`），頁面依 `document.visibilityState`
+  暫停所有背景輪詢（`src/page-visibility.ts`）。之後從系統匣、開始選單或捷徑開啟時，新 GUI 經具名事件（鎖名加 `-Show`）請常駐的 GUI 顯示視窗並恢復，
+  頁面恢復時立即重讀一次。隱藏超過 30 分鐘自動結束（`gui-hidden-exit`）；開發版可用 `IH_DEV_FAST_OPEN_HIDE_MS` 縮短，只供測試。
+  - 隱藏的視窗收不到 `WM_CLOSE`，所以「結束」與 `app-exit`（Setup 與應用程式內更新也經它關閉 GUI）另外對每個已核對的 GUI 設定它的結束事件
+    （`Local\InstanceHarbor-GUI-Exit-<PID>`，`gui_singleton::signal_exit`），GUI 收到後記錄 `gui-exit-requested` 並結束。
+  - 顯示過主視窗後才隱藏的 GUI 不會被 #117 的接手當成卡住。
+  - 實測（12 核心測試機、空工作區）：冷啟動到首份清單畫出中位數約 830 ms；快速開啟下從系統匣重開 60–130 ms。GUI 與 WebView2 程序的私有記憶體顯示時約 200 MB、
+    隱藏時約 165 MB（工作集約 380 MB → 50 MB）；隱藏時 GUI 程序 CPU 0%、頁面渲染程序約 0.1%，WebView2 主程序與 GPU 程序合計約單核 1%。
+  - 量測與驗收：`tests/measure-gui-memory.ps1`（`-Hide -Reopen`）與 `tests/verify-fast-open.ps1`（重開、隱藏期限、系統匣「結束」、`app-exit`、關閉時的 X）。
+- 「結束」與 `app-exit` 只對 GUI 的應用程式視窗送 `WM_CLOSE`，略過工具視窗（`WS_EX_TOOLWINDOW`）。
+  GUI 事件迴圈有一個可見的工具視窗（Tao 的「Thread Event Target」）負責接收結束請求；1.1.0 及更早的版本中它也會收到 `WM_CLOSE` 而被銷毀，
+  GUI 收不到結束請求，每次都要等下面的看門狗 10 秒後才結束（#92）。
+- 伺服器後台視窗是另一個 GUI 程序（`native-console`），不向 Manager 登記：按它的 X 只隱藏視窗，隱藏的視窗也收不到 `WM_CLOSE`。
+  所以「結束」與 `app-exit` 改經後台自己的 Named Pipe（只接受同一安裝的 `ihctl.exe`）送出結束要求，後台程序隨即結束（#114）。
+  Manager 先拒絕新的請求（`ManagerExiting`，包含會重新開啟後台的 `console-open`），再通知 GUI 與後台，通知完成後才結束。
+  後台不在時直接略過；後台沒有確認時只寫入診斷紀錄（`console-viewer-quit`），Manager 照常結束。
+  每台伺服器的後台由它的 Host 持有，後台程序結束不影響伺服器；之後開啟 GUI 再按「後台」會重新開啟分頁。
+  獨立主控台視窗（後台元件無法使用時的備用方式，見「伺服器後台」）屬於 Host，「結束」不會關閉它：關閉它會立即停止伺服器。
+- 伺服器停止（或被新的 run 取代）時，後台的分頁自動關閉；最後一個分頁關閉時後台程序結束。前端判斷在 `src/console-session.js`，
+  分頁與結束條件在 `console_viewer.rs` 的 `Tabs::close`，兩者都有回歸測試。
 - 結束看門狗：主視窗關閉後，GUI 暫停向 Manager 登記，避免重新啟動使用者剛結束的 Manager。
   10 秒後程序仍在、且已沒有任何可見視窗時，記錄 `gui-exit-watchdog` 並直接結束程序；仍有可見視窗代表關閉被取消，看門狗解除。
   開發版可設定環境變數 `IH_DEV_HANG_ON_EXIT=1` 啟動 GUI，讓程序在結束時卡住，用來驗證看門狗。
+- 啟動卡住的 GUI（#117，`src-tauri/src/startup_guard.rs`）：取得單一 GUI 鎖的 GUI 會在具名共享記憶體（鎖名加 `-Owner`）
+  公布自己的 PID、Windows 程序建立時間、工作區與「是否已顯示過主視窗」。
+  - 新開的 GUI 拿不到鎖時讀這份紀錄。持有者是同一個執行檔（同一安裝）、建立時間相符、同一工作區，已啟動超過 15 秒卻從未顯示主視窗時，
+    新 GUI 經具名事件（鎖名加 `-Quit`）請它結束，2 秒內沒結束就強制結束，再取得鎖正常開啟，並記錄 `gui-takeover`（`ended` 為 `quit`／`terminated`）。
+    不詢問使用者：舊 GUI 沒有視窗，沒有可遺失的內容。持有者在這段期間顯示了視窗時不結束它（`revealed`）。
+  - 顯示過主視窗的 GUI 之後再隱藏（例如縮到系統匣）仍算已顯示，不會被當成卡住；沒有紀錄的舊版 GUI 照舊只叫回視窗。
+  - 啟動期限：程序建立 20 秒後仍沒有顯示主視窗時，GUI 記錄 `gui-startup-deadline`（`stage` 是最後到達的啟動階段，
+    `webview` 是下列 WebView2 事件），然後結束程序、釋放鎖。
+  - WebView2 事件（`type` 為 `webview2`）：主視窗的 WebView2 環境由 InstanceHarbor 自己建立（`src-tauri/src/webview_start.rs`，
+    選項與 wry 0.55 自建時相同），所以能分別記錄環境建立與控制項建立的開始、完成或失敗（HRESULT），並記錄 `ProcessFailed`（哪種程序結束、原因與結束代碼）。
+  - 開發版測試開關：環境變數 `IH_DEV_SIMULATE_WEBVIEW2=hang` 讓環境建立永遠不完成，`=hang-deaf` 再加上不理會接手的結束請求（驗證 2 秒後強制結束），`=exit` 在控制項建立後結束 WebView2 瀏覽器程序。
+    GUI 讀取後立即從自己的環境移除，它啟動的 Manager 與之後從系統匣開啟的 GUI 不會繼承。正式版不編入。
+  - 實測：`tests/verify-stuck-gui.ps1` 對兩種模擬分別檢查期限、15 秒後從系統匣開啟會接手、15 秒內開啟不會接手，以及正常顯示的 GUI 不會被結束。
+
+  ```powershell
+  ./tests/verify-stuck-gui.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'InstanceHarbor Dev/workspaces/agent-117')
+  ```
+- 結束計時：`tests/measure-gui-exit.ps1` 以 `app-exit`、系統匣「結束」、視窗關閉鈕三種方式反覆開關 GUI，記錄每次從送出到程序結束的時間，
+  並檢查期間的 GUI 診斷紀錄沒有 `gui-exit-watchdog`。系統匣「結束」是對該工作區 Manager 的系統匣視窗送出選單命令（muda 依建立順序編號，「結束」為 1002）。
+
+  ```powershell
+  ./tests/measure-gui-exit.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'InstanceHarbor Dev/workspaces/agent-exit') -Runs 20
+  ```
 - 回退相容：`preferences.json` 仍保留舊的 `closeToTray` 值但不再使用。值為預設時不寫入檔案；若曾在 1.0.0 關閉此設定，
   回退到 `1.0.0-rc2` 前請先在 1.0.0 重新開啟並儲存，否則 rc2 無法讀取外觀設定。
 - 圖示由 `tray-icon` 繪製，使用 tauri-build 嵌入每個執行檔的應用程式圖示（資源 32512；正式版藍色、開發版紅色，見「開發版紅色圖示」）。`muda` 需要 comctl32 第 6 版，
   執行檔已帶對應 manifest；程式庫的單元測試執行檔沒有，所以系統匣程式碼不編進測試建置。
+  例外是處理視窗訊息的 `pump_messages`，它只用 user32，有自己的單元測試。
+- 系統匣執行緒每 30 毫秒處理一次視窗訊息，每次最多 64 則（`PUMP_LIMIT`），剩下的留到下一次。
+  這樣即使有訊息一直重新出現（例如沒有被處理掉的 `WM_PAINT`），執行緒也一定會回到等待並檢查是否該結束（#118）。
+
+## Manager CPU 與堆疊（#118）
+
+常駐 Manager 長時間占用 CPU 或不回應 GUI 時，先記錄 CPU 取樣，再擷取堆疊。兩者都不會暫停或改變 Manager。
+
+### CPU 取樣
+
+`tests/measure-manager-cpu.ps1` 讀取工作區的 `resident-manager.json` 找到 Manager，取樣指定秒數，
+回報整個程序與最忙的幾個執行緒各用了多少「一個 CPU 核心」的百分比。一直沒有等待的執行緒會接近 100。
+
+```powershell
+./tests/measure-manager-cpu.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'InstanceHarbor/workspaces/default') -Seconds 10
+```
+
+記下 `busiest` 中執行緒的 ID（十進位），擷取堆疊後用來找對應的執行緒。
+
+### 擷取堆疊
+
+WinDbg（Microsoft Store 或 `winget install Microsoft.WinDbg`）附有命令列除錯器，執行別名是 `cdbX64`
+（Windows SDK 的 Debugging Tools 則是 `cdb.exe`，參數相同）。
+`-pv` 是非侵入式附加：只讀取程序的記憶體與執行緒狀態，不暫停 Manager，`qd` 離開時不結束它。
+只對自己啟動、要調查的 Manager 執行。沒有 PDB 時最簡單的形式是 `cdbX64 -pv -p <PID> -c "~*k; qd"`。
+
+```powershell
+$manager = (Get-Content (Join-Path $env:LOCALAPPDATA 'InstanceHarbor/workspaces/default/resident-manager.json') -Raw | ConvertFrom-Json).pid
+$symbols = '<專案資料夾>\artifacts\symbols'   # 見下一節「PDB 保存位置」
+cdbX64 -pv -p $manager -y "srv*$symbols" -c ".lines -e; .reload /f ihctl.exe; ~*k; qd" > manager-stacks.txt
+```
+
+- `~*k` 列出每個執行緒的呼叫堆疊。輸出中每段以 `.  0  Id: 1a2b.3c4d` 開頭，點後面的十六進位是執行緒 ID；
+  把取樣得到的十進位 ID 換成十六進位（PowerShell：`'{0:x}' -f 15428`）即可對照。
+- 間隔 1 到 2 秒擷取兩三次。空轉的執行緒每次都在同一段程式附近；一直停在 `NtWaitFor*`、`ZwRemoveIoCompletion`、
+  `NtDelayExecution` 的執行緒是在等待，不是空轉。
+- `-y "srv*<資料夾>"` 指定保存 PDB 的資料夾；`.reload /f ihctl.exe` 立即載入相符的 PDB，`.lines -e` 讓每一層顯示
+  `[原始檔 @ 行號]`。沒有相符的 PDB 時，InstanceHarbor 的位置只顯示 `ihctl+0x...` 位移，Windows 模組也只有匯出的函式名稱。
+- 2026-11-26 以開發版 Manager 實測：附加前後 Manager 都在執行、沒有被暫停；10 個執行緒都列出，
+  例如 pipe 執行緒停在 `host_pipe::serve_local`，主執行緒停在 `resident_manager.rs` 主迴圈的 `sleep`。
+- 輸出含本機路徑（原始檔與 PDB 位置），回報到公開 Issue 前先移除。
+
+### PDB 保存位置
+
+PDB 含本機建置路徑，**只留在建置的電腦**：不 commit、不上傳 GitHub、不放進 ZIP 或 Setup
+（`packaging/pack-windows.ps1` 只收列出的檔名，不會帶入 PDB）。
+
+- `packaging/build-product.ps1 -Release` 建置後呼叫 `packaging/save-release-symbols.ps1`，把 `InstanceHarbor.exe`、`ihctl.exe`
+  與對應的 PDB 複製到符號資料夾，採 Windows 符號伺服器的目錄結構（`ihctl.pdb/<GUID><Age>/ihctl.pdb`、
+  `ihctl.exe/<時間戳記><大小>/ihctl.exe`），所以同一個資料夾可以存放每個版本，`cdb` 會依執行檔自動找到相符的 PDB。
+  `index.jsonl` 每行記錄版本、commit、SHA-256 與 PDB 鍵值。同一位置已有不同內容時腳本失敗，不覆寫。
+- 預設位置是專案資料夾（放 `repo/` 與 `worktrees/` 的那一層）的 `artifacts/symbols`。
+  以 `-SymbolDirectory` 或環境變數 `IH_SYMBOL_DIRECTORY` 改用其他資料夾；位置在 repository 或任何 worktree 內時腳本拒絕執行。
+- 發行設定的 PDB 帶有函式名稱與行號（`Cargo.toml` 的 `[profile.release] debug = "line-tables-only"`）。
+  MSVC 把除錯資訊放在 PDB，執行檔大小不變。
+- 執行檔只記錄 PDB 的檔名：`build.rs` 對 MSVC 執行檔明確傳 `/PDBALTPATH:%_PDB%`（rustc 預設也會傳），
+  `packaging/save-release-symbols.ps1` 發現執行檔記錄了絕對路徑時會失敗。
+- 執行檔不得含建置電腦的資料夾路徑。標準程式庫與依賴套件的 panic 位置原本帶著
+  `<使用者資料夾>\.rustup\...` 與 `<使用者資料夾>\.cargo\registry\...`（1.1.0 及更早的版本都有）。
+  `packaging/build-product.ps1 -Release` 與 `-Development` 以 `--remap-path-prefix` 把 rustc sysroot、`CARGO_HOME` 與 checkout
+  改寫成 `/rust`、`/cargo`、`/instanceharbor`（經 `CARGO_ENCODED_RUSTFLAGS`，路徑含空白也可以；它取代 `.cargo/config.toml`
+  的 rustflags，所以同時帶上 `+crt-static`）。PDB 內的原始檔路徑也因此改寫，`cdb` 的 `.lines` 仍顯示檔名與行號。
+- GUI 執行檔原本也含 checkout 的 `src-tauri` 絕對路徑：專案用 cargo 直接建置、沒有開 Tauri 的 `custom-protocol` feature，
+  Tauri 因此把每次建置都當成 `tauri dev`，`generate_context!` 寫入設定檔所在資料夾。`Cargo.toml` 現在開啟這個 feature。
+  本專案沒有 `devUrl`，所以頁面網址（`http://tauri.localhost`）、CSP 與內嵌的前端資產都與之前相同。
+- `packaging/verify-no-local-paths.ps1 -Binary <exe>...` 以 ASCII 與 UTF-16LE 搜尋執行檔，找到含磁碟代號的 `.pdb` 路徑、checkout
+  （repository、主 checkout 或任何 worktree）、使用者資料夾、`CARGO_HOME`、`RUSTUP_HOME` 或 rustc sysroot 時失敗。
+  `packaging/build-product.ps1 -Release`／`-Development` 建置後與 `packaging/pack-windows.ps1` 封裝前都會執行；`packaging/pack-windows.ps1` 也拒絕任何 `.pdb`。
+- 已發布的舊版（1.1.0 及更早）沒有保存 PDB，只能讀到 Windows 模組的函式名稱。
+
+### 稽核結果
+
+#118 檢查了 Manager、Host 與 GUI 的每個迴圈、輪詢、重試與等待，結果列在 PR 中。修正的項目：
+
+- 系統匣執行緒每次最多處理 64 則視窗訊息（見「系統匣」）。
+- 清單讀取（GUI 每 1.5 秒一次，經 Manager 唯一的 pipe 執行緒）不再每次重新計算無法辨識的核心 JAR 的 SHA-256；
+  JAR 的大小、建立時間或修改時間改變時才重算。
+- GUI 背景讀取清單時，上一次還沒完成就略過這一次，不再排在後面立刻執行。
+- 核心預先下載的來源檢查失敗後 30 秒再試，不再每 3 秒重試。
+- GUI 登記失敗時拉長間隔（見「系統匣」）。
 
 ## 視窗開啟大小
 
@@ -77,14 +336,14 @@ GUI 不常駐：每次從系統匣或捷徑開啟都是冷啟動（新程序、�
 | 標記 | 位置 | 意義 |
 |---|---|---|
 | `main` … `diagnostics-open` | `native` | `main` 開始、安裝租約、WebView2 檢查、工作區、單一實例鎖、診斷紀錄開啟 |
-| `setup`、`window-built`、`setup-done` | `native` | Tauri setup 開始、`WebviewWindowBuilder::build` 回傳（含建立 WebView2）、系統匣建立完成 |
+| `setup`、`window-theme`、`window-built`、`setup-done` | `native` | Tauri setup 開始、決定建立視窗時的主題與背景色（見「開啟視窗時的主題與背景色」）、`WebviewWindowBuilder::build` 回傳（含建立 WebView2）、系統匣建立完成 |
 | `present-window`、`window-shown` | `native` | 頁面第一次呼叫 `present_window`、視窗實際顯示 |
 | `page-navigation-start` | `page` | WebView2 開始載入頁面 |
 | `page-script-start`、`page-mounted` | `page` | 主程式包執行完畢、Vue 掛載完成 |
 | `page-preferences-read`、`page-window-presented` | `page` | 收到外觀設定、`present_window` 回傳 |
 | `page-first-list-read`、`page-first-list-rendered`、`page-first-list-painted` | `page` | 收到第一份實例清單、DOM 更新、第一次繪製 |
 
-量測方式：建置開發版（`./build-product.ps1 -Development`，`dev-channel` 繼承 release 最佳化），再執行
+量測方式：建置開發版（`./packaging/build-product.ps1 -Development`，`dev-channel` 繼承 release 最佳化），再執行
 
 ```powershell
 ./tests/measure-gui-cold-start.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'InstanceHarbor Dev/workspaces/agent-cold-start') -Runs 10
@@ -105,6 +364,46 @@ GUI 不常駐：每次從系統匣或捷徑開啟都是冷啟動（新程序、�
 掛載時間沒有可量測的差異）、把診斷紀錄寫入移到 blocking 執行緒池、WebView2 參數
 `--no-proxy-server --disable-background-networking --disable-component-update`。
 
+### 開啟視窗時的主題與背景色
+
+主視窗建立時隱藏，頁面套用主題後才由 `present_window` 顯示（`src-tauri/src/startup_theme.rs`）。
+
+- **頁面的第一個畫面（#94 第二次修正）**：視窗隱藏時，WebView2 已經把頁面畫過一次；視窗出現時先送出這個舊畫面，
+  再畫新的。頁面還沒讀到外觀設定時預設「跟隨系統」，依 `prefers-color-scheme` 決定主題，而 WebView2 的這個值
+  在建立時取自視窗主題（未指定時跟隨 Windows）。所以深色設定在淺色 Windows 下，第一個畫面是淺色頁面，
+  視窗出現後約 7–15 個畫格（120–260 ms）是亮的，之後才變成深色。
+- 修正：建立主視窗前直接讀工作區的 `preferences.json` 取得主題（不等 Manager，也不等 `startup_prefetch`），
+  以 `WebviewWindowBuilder::theme` 指定視窗主題，頁面第一個畫面就是正確主題。讀不到、設定無效或為「跟隨系統」時，
+  依 Windows 的應用程式色彩模式（`AppsUseLightTheme`）決定。之後 `present_window` 依頁面實際的設定改回
+  「跟隨系統」或指定主題。
+- **WebView2 畫第一個畫面之前**：WebView2 先填入預設背景色，沒設定時是白色。建立主視窗時依同一個主題設定視窗與
+  WebView2 的背景色（Tauri `background_color`）：深色 `#121c2b`、淺色 `#f4f6fa`，與 `src/app.css` 的 `--bg`
+  相同（單元測試會核對）。`present_window` 顯示視窗前依實際主題再設定一次，之後切換主題時同樣更新。
+- 曾試過讓 setup 最多等預讀 50 ms：每次實際等 32–50 ms（setup 開始時預讀通常還沒完成），已改為直接讀檔。
+
+逐畫格檢查：`tests/sample-gui-open-pixels.ps1` 從視窗出現起連續擷取內容區（每次擷取會等桌面合成一次，
+實測平均 17–19 ms 一次，60 Hz 螢幕的合成間隔為 16.67 ms，涵蓋約 93% 的合成畫格），持續 1.5 秒，
+在 24 × 16 個點判斷亮暗，統計與主題相反的畫格，並把每次的第一個不符畫格存成 BMP。
+
+```powershell
+./tests/sample-gui-open-pixels.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'InstanceHarbor Dev/workspaces/agent-frames') -Theme dark -Launch Reopen -Runs 10
+```
+
+- `-Theme` 為 `dark`、`light` 或 `system`（腳本會改寫該工作區的外觀設定；`system` 依 Windows 設定判斷）。
+- `-Launch Reopen` 模擬使用者流程：Manager 常駐，先用標題列 ✕（`SC_CLOSE`）關閉 GUI，再對該工作區自己的 Manager
+  系統匣視窗送出左鍵點擊訊息重新開啟。`-Launch Cold` 先 `app-exit` 結束該工作區的 GUI 與 Manager，再直接啟動 GUI。
+- 腳本在測試視窗還隱藏時，於同一位置放一塊洋紅色背景板，並把測試視窗與背景板設為最上層，結束時移除；
+  其他視窗不會透出來。開窗淡入動畫期間會看到洋紅色，只列出、不算失敗。執行期間螢幕中央會被蓋住約 1.5 秒。
+- 舊的 `capture-gui-startup-frames.ps1` 每 30–40 ms 才擷取一次，且背景板是主題色，抓不到這次的閃爍，已由本腳本取代。
+- 修正前（d68e9b0）與修正後在開發機（Windows 淺色模式、60 Hz）各跑 10 次：
+
+  | 主題 | 開啟方式 | 修正前：出現不符畫格的次數，持續時間 | 修正後 |
+  |---|---|---|---|
+  | 深色 | 冷啟動 | 10／10，118–201 ms | 0／10 |
+  | 深色 | ✕ 後由系統匣重開 | 10／10，150–259 ms | 0／10 |
+  | 淺色 | 冷啟動 | 0／10 | 0／10 |
+  | 淺色 | ✕ 後由系統匣重開 | 0／10 | 0／10 |
+
 ## 介面語言
 
 - 「應用程式設定」→「介面語言」的選項依序為「跟隨系統」、English、繁體中文。預設為「跟隨系統」，沒有語言設定的舊偏好設定也視為跟隨系統。
@@ -120,7 +419,42 @@ GUI 不常駐：每次從系統匣或捷徑開啟都是冷啟動（新程序、�
 - 焦點框的寬度與外擴距離由 `src/app.css` 的 `--focus-ring-width`、`--focus-ring-offset` 定義，合計為 `--focus-ring-extent`。
 - 對話框裡的 `OverlayScroll` 捲動區在上緣與左緣保留 `--focus-ring-extent` 的內距，並以相同的負外距抵銷，內容位置與寬度不變；右緣與下緣原本的內距已大於焦點框外擴量。
 - 覆寫 `.overlay-viewport` 內距時，每一邊都不得小於 `--focus-ring-extent`，否則靠邊輸入框的焦點框會被裁切。`src/focus-ring.test.mjs` 會檢查這項規則。
+- 首次讀取的進度條 `InitialQueryProgress` 有兩種版面。實例清單與操作紀錄這類整頁清單加 `centered`：進度條以絕對定位
+  對齊最近的定位祖先，在它前一個元素（例如表格標題列）以下的區域水平與垂直置中。在 `OverlayScroll` 裡，這個祖先是不會捲動的
+  外框，所以表格比可見區域寬、出現橫向捲軸時，進度條仍停在可見區域中間。操作紀錄頁讀取時讓卡片填滿可見高度，進度條在卡片中間。
+  對話框內維持預設的靠左版面。`src/initial-query-progress.test.mjs` 會檢查這項規則。
 - `OverlayScroll` 的捲動區只在內容需要捲動時才能用 Tab 選到，讓鍵盤可以捲動；不需要捲動時，Tab 直接跳到裡面的控制項，不會停在整個容器上。
+
+## 用 DevTools 檢查 GUI 畫面
+
+GUI 是 WebView2 裡的網頁。開發版 GUI 啟動時若帶有 WebView2 的除錯參數，就能用 Chrome DevTools Protocol（CDP）連進去，
+讀取 DOM、無障礙樹與 CSS，截圖，或在頁面執行檢查程式。不需要改程式碼，也不需要重新建置。
+
+1. 建置開發版（`./packaging/build-product.ps1 -Development`），並準備隔離的 Agent 工作區。
+2. 以環境變數啟動 GUI，除錯 Port 只綁定本機：
+
+   ```powershell
+   $bin = 'src-tauri/target/x86_64-pc-windows-msvc/dev-channel'
+   $workspace = Join-Path $env:LOCALAPPDATA 'InstanceHarbor Dev/workspaces/agent-devtools'
+   & "$bin/ihctl.exe" $workspace init
+   $start = [Diagnostics.ProcessStartInfo]::new((Resolve-Path "$bin/InstanceHarborDev.exe").Path)
+   $start.UseShellExecute = $false
+   $start.Environment['IH_WORKSPACE'] = $workspace
+   $start.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-address=127.0.0.1 --remote-debugging-port=9222'
+   [Diagnostics.Process]::Start($start)
+   ```
+
+3. 確認 `http://127.0.0.1:9222/json/version` 有回應，頁面是 `http://tauri.localhost/`。
+4. 用任何 CDP 用戶端連線。Agent 可用 [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp)，
+   以 `--browser-url=http://127.0.0.1:9222` 連到既有的瀏覽器，不另外啟動 Chrome。常用工具：`take_snapshot`（無障礙樹）、
+   `take_screenshot`、`evaluate_script`（例如找出超出容器的元素）、`get_css_styles`、`emulate`（切換深淺色）。
+5. 檢查完成後執行 `ihctl <工作區> app-exit`，結束 GUI 與該工作區的 Manager，除錯 Port 隨之關閉。
+
+注意事項：
+
+- 只在開發版與隔離工作區使用。除錯 Port 能控制整個頁面，包括呼叫管理指令；不要綁定 `127.0.0.1` 以外的位址。
+- 同一時間只有一個 GUI 能使用 9222。同時檢查多個工作區時，改用不同 Port，並讓用戶端連到對應的位址。
+- `tests/measure-gui-cold-start.ps1 -BrowserArguments` 與 `tests/verify-native-file-access.mjs` 也用同一個環境變數傳入 WebView2 參數。
 
 ## Windows 檔案存取與部分清單
 
@@ -237,6 +571,47 @@ ZIP 目錄記錄每個項目的 CRC，任一項目內容改變都會使目錄改
 清單中繼資料以 `offline: true` 標示離線辨識的版本，介面在滑鼠提示與詳細面板說明「版本由核心檔內容讀出，未與內建清單或官方來源比對。」。
 離線辨識與網路無關：清單刷新時不連線核對，所以網路正常時也可能出現。
 「核心維護」在核心未核對時以 `identified` 回傳離線辨識的版本，「目前版本」只加註「（離線辨識）」；核心更新是否可用仍依 `trusted_profile`，不因離線辨識而改變。
+
+#### 共用核心
+
+相同 SHA-256 的核心只存一份（#62）。新建立的實例與做過核心更新（含還原）的實例使用共用核心；既有實例不主動轉換。
+
+- **共用區**：工作區的 `shared-cores/<SHA-256>.jar`，設為唯讀。不跨工作區共用。
+- **實例資料夾**：核心 JAR 是共用區檔案的另一個檔名（NTFS hardlink），所以資料夾仍可單獨啟動，V1 回退、移交、移除管理與匯出不受影響。
+  hardlink 共用唯讀屬性，所以實例資料夾裡的核心也是唯讀；要手動換核心時，請用核心維護。
+- **不同磁碟或連結失敗**：實例不在工作區所在的磁碟時直接複製，不放進共用區；建立連結失敗時，也改為一般（可寫入）複製。
+- **所有核心種類**都適用。共用依據是內容的 SHA-256 完全相同，不要求已向官方來源核對。
+- **更新**：新核心先放進共用區，再以連結替換實例的核心檔名。舊檔名是唯讀的，替換使用 `FileRenameInfoEx` 加上忽略唯讀，其他實例的檔名不受影響。
+  與 #112 一起運作：官方檔名改名時，新名稱同樣是共用檔的連結，舊名稱只是被刪除。備份 `before.jar` 仍是獨立的複本。
+- **啟動**：Host 以「允許讀取與刪除檔名、不允許寫入」開啟核心，直到 Java 結束。所以 A、B 共用同一份、B 執行中時，已停止的 A 仍可更新（只改 A 的檔名），而執行中的核心任何人都無法改寫。
+  核心是共用檔（檔名超過一個）時，啟動前核對 SHA-256 與登記相同，不符就拒絕啟動（`SharedCoreDigestMismatch`）。
+- **使用中的判斷**：Windows Restart Manager 會把「透過另一個檔名開著同一份檔案」的程序也算進去。刪除伺服器資料、匯入與 V1 移交檢查核心是否使用中時，共用檔（檔名超過一個）不計入其他已登記實例目前仍存活的 Host 與 Java；這個資料夾自己的執行與其他程序仍會擋下（`CoreInUse`）。
+- **畫面**：詳細面板顯示「共用核心：N 台使用同一份」，N 是共用檔的檔名數量減去共用區自己那一個。
+- **清理**：檔名只剩共用區自己那一個、而且沒有程序開啟的檔案視為未使用，可在「清除快取」刪除。
+- 舊的隱藏實驗 `shared-core.enabled`（啟動時另外複製到 `shared-core/`）已移除；既有工作區留下的 `shared-core` 資料夾不再使用，可以手動刪除。
+
+#### Spigot 更新檢查（只檢查）
+
+Spigot 沒有官方下載，要用 BuildTools 在本機建置，所以 InstanceHarbor 只檢查是否有新建置，不下載也不更新。
+「更新核心」與批次更新對 Spigot 一律停用，「核心維護」改顯示 BuildTools 官方說明連結。
+檢查沿用其他核心的時機（清單載入時與按「檢查更新」），結果只存在前端的核心檢查快取，沒有另外的排程。
+
+- **來源**：BuildTools 讀的公開目錄 `https://hub.spigotmc.org/versions/`，每個 Minecraft 版本一個 `<版本>.json`，另有 `latest.json`。
+  檔案的 `name` 是 Jenkins 建置編號（舊版本可能帶字尾，例如 `1573k`），`refs.Spigot` 與 `refs.CraftBukkit` 是完整 commit。
+  一次檢查每個 Minecraft 版本讀一個版本檔，`latest.json` 只讀一次。User-Agent 是 `InstanceHarbor/2.0`。
+- **JAR 內的版本**（`core_source/spigot_revision.rs`）：讀 `Implementation-Version`，取 Spigot 與 CraftBukkit commit 的前 7 碼。
+  - 舊格式在外層 `META-INF/MANIFEST.MF`：`git-Spigot-<Spigot>-<CraftBukkit>`；1.17 起前面是建置編號，例如 `3284a-Spigot-…`。
+  - 1.18 起的 bundler JAR 外層沒有這個欄位，版本在 `META-INF/versions.list` 指向的內層 `META-INF/versions/spigot-*.jar` 的 MANIFEST，
+    例如 `4664-Spigot-bed90fc-e89124d`。內層 JAR 約 20 MB，程式只解壓開頭幾個項目（上限 8 個，每個 64 KiB），並核對 CRC 與大小。
+- **比對**：兩個 commit 都與版本檔 `refs` 的前 7 碼相同 →「已是最新」（`Current`）；不同 →「有新建置」（`BuildAvailable`），
+  JAR 有建置編號時顯示「目前 N、最新 M」。內建清單以外的 Spigot 也會檢查：Minecraft 版本取自離線辨識，結果不會變成可安裝的候選核心。
+- **新的 Minecraft 版本**：`latest.json` 與這個版本檔的 `refs` 相同時，提示此版本就是 Spigot 最新版本；不同時提示已有更新的
+  Minecraft 版本與其 Jenkins 建置編號（`latest.json` 沒有寫版本名稱）。這只是提示，主要狀態只看同一個 Minecraft 版本線。
+- **無法比對或失敗**只顯示原因，不猜測：`CoreSourceSpigotRevisionUnreadable`（JAR 讀不出 commit）、`CoreSourceSpigotVersionMissing`（HTTP 404）、
+  `CoreSourceInvalidSpigotRefs`（版本檔格式不符）、`CoreSourceRefused`（HTTP 401、403、429）、`CoreSourceTimeout`、
+  `CoreSourceTransportError`（沒有網路）、`CoreSourceHttpError`、`CoreSourceInvalidJson`。不重試，也不影響其他操作。
+- 舊版曾用 SpigotMC Stash 的 commit 計數檢查 1.8.8（「原生版本落後 N 個提交」）。Stash 現在對自動化用戶端回傳 Cloudflare 挑戰頁，
+  所以這項檢查已移除。
 
 都無法辨識時顯示「尚未核對」，不沿用登記中的舊版本。原因以代碼回傳（`CorePathUnverified`、`CoreUnreadable`、`CoreProfileUnverified`），
 由前端 `src/core-display.ts` 翻譯，顯示在清單儲存格的滑鼠提示與詳細面板。新增代碼時 `src/core-display.test.mjs` 會要求補上翻譯。
@@ -361,7 +736,10 @@ V1 管理的伺服器可以原地交給 1.0 管理，世界、插件與插件資
 啟動前重新核對核心和 Java，每次成功派工會在工作階段記錄使用的執行檔。已儲存的實例手動路徑優先。
 Windows 預設 mise 搜尋使用帳戶本身的 Local AppData。隔離日誌的位置可獨立指定。明確設定的 `MISE_DATA_DIR` 仍優先。
 
-建立實例時指定名稱、Port、工作區 `instances/` 內的父資料夾及核心來源。
+建立實例時指定名稱、Port、上層資料夾及核心來源。上層資料夾預設帶入「應用程式設定 → 建立實例」的「新伺服器的預設位置」，未設定時是工作區的 `instances`，每次建立仍可修改。
+預設位置可選的資料夾與管理資料夾相同：工作區 `instances` 或其子目錄，或工作區以外的本機資料夾；工作區的其他資料夾、包含工作區的上層資料夾、磁碟根目錄與 UNC 路徑會被拒絕並保留原設定。按「使用預設位置」後儲存即清除設定。
+變更只影響之後的建立，已存在的伺服器不會搬動。設定存在工作區的 `creation-defaults.json`（例如 `{"parent": "D:\\Servers"}`，清除後為 `{}`）。
+舊版（1.1.0 以前）不讀這個檔案，回退後照舊使用 `instances`，重新使用新版時讀回原設定。
 名稱限 1 至 64 個小寫英文字母、數字、連字號或句點，開頭使用字母或數字，版本可直接寫入名稱，例如 `paper-1.14.4`。
 名稱不能以句點結尾（Windows 會自動去掉結尾的句點），句點前的部分也不能是 Windows 保留名稱（例如 `con.1`）。
 同一規則適用於匯入、管理資料夾自動登記與 V1 移交；request ID、run ID 與工作 ID 仍只使用小寫英數與連字號。
@@ -477,11 +855,39 @@ Velocity 沒有這行輸出：在後台做過 Host 無法讀回的編輯後按 E
 獨立主控台視窗（tier 3）的退出碼 0、130、143 與 `0xC000013A` 無法區分是否為使用者關窗，不重啟；其他退出碼依當機設定處理。
 
 核心維護支援同核心與同版本線的單台替換、備份還原及中斷核對。
+Velocity 可在同一個 Velocity 版本內換 build（例如 4.2.1-SNAPSHOT build 38 → 43），Port 以 `velocity.toml` 的 `bind` 核對。
+`-SNAPSHOT` 版本只有 BETA 頻道，所以 Velocity 也接受 BETA build；ALPHA 一律不提供，Paper、Folia 仍只接受 STABLE。
+
+核心檔名（#112）：InstanceHarbor 建立的實例一律是 `server.jar`，不改名。原檔名**完全符合**官方下載檔名（`paper-<版本>-<build>.jar`、`folia-…`、`velocity-…`、`purpur-…`；家族小寫、版本以數字開頭、build 為數字）時，同版本換 build 與跨版本更新都改為新版的官方檔名，例如 `velocity-4.2.1-SNAPSHOT-38.jar` → `velocity-4.3.1-SNAPSHOT-52.jar`；`server.jar` 與其他自訂名稱不改。
+- 確認畫面（單台更新、跨版本摘要、批次預覽）寫出「檔名會改為 …」，資料來自 `core-check` 與 `core-velocity-target` 的 `renameTo`。
+- 新名稱已被其他檔案占用時，更新在任何變更前停止（`CoreFileNameTaken`）。
+- 替換時先以新檔名發布新核心，再刪除仍是更新前內容的舊檔；登記的 `core_file` 與核心身分在同一次寫入更新。中途失敗時兩個檔案都在、更新維持待核對；核對（`core-reconcile`）以新檔名判定已套用，再刪除舊檔。
+- 每個請求在 `pending.json` 與結果記錄更新前後的檔名（`beforeFile`、`afterFile`）。還原時檔名回到備份當時的名稱，`core-state` 的備份以 `renameTo` 標示；#112 之前的備份沒有記錄檔名，還原時沿用目前的檔名。
+已核對的 Velocity 也可以換到較新的 Velocity 版本（例如 4.2.1-SNAPSHOT → 4.3.1），入口是核心維護的「更換 Velocity 版本」，分兩步確認：
+
+1. 選擇目標版本（`core-velocity-versions`）。版本清單取自 fill API 的 `projects/velocity`，依 API 回傳順序判斷新舊，只列出比目前新的版本；SNAPSHOT 照常列出並標示。
+2. 摘要頁（`core-velocity-target`）列出「目前版本 → 目標版本」、目標版本最新可用的 build 與發布頻道，以及風險：插件可能需要更新、不備份 `plugins` 與插件資料、會備份 `velocity.toml` 與 `forwarding.secret`。
+   勾選「我了解跨版本更新的風險」後才能確認，確認後執行 `core-install-version`。
+
+跨版本更新沿用同版本更新的停止條件與交易，另外把 `velocity.toml` 與 `forwarding.secret` 備份在該請求的 `proxy-files`。
+還原跨版本的備份時，先保留目前的這兩個檔案，再放回備份當時的檔案並替換核心；替換沒有完成時，核對會放回目前的檔案。
+批次更新只處理同版本的候選，不會包含跨版本更新。
+Purpur 以官方 API（`api.purpurmc.org/v2/purpur/<版本>?detailed=true`）檢查同一個 Minecraft 版本線的新 build，只接受 `result` 為 `SUCCESS` 的 build。
+API 只提供 MD5，所以目前 JAR 的 build 以 MD5 比對官方清單找出；找不到相符的 build 時不提供更新（`CoreSourceUnverifiedLocalHash`）。
+候選以官方 MD5 指定，下載走 HTTPS，內容須與該 MD5 相符；之後計算 SHA-256 登記為已核對，往後的核對都用 SHA-256。
+畫面以「核對方式：以 Purpur 官方 MD5 核對」和 SHA-256 核對區分。未核對、只由 JAR 自述為 Purpur 的實例也能更新，更新後改為已核對。
+Purpur 的候選在下載前沒有 SHA-256，所以預先下載與批次更新以官方 MD5 指定候選（#113）：
+第一次從官方 HTTPS 下載後比對 MD5，相符才計算 SHA-256，並記錄在候選旁的 `<MD5>.sha256`；同一份候選（同批次的其他實例、預先下載後的更新）
+一律以這個 SHA-256 核對已存的檔案，不再重新下載。MD5 不符的下載不保留，該台不更新，其他台照常完成（原因 `CoreArtifactDigestMismatch`）。
+批次清單的 Purpur 項目標示「以官方 MD5 核對」；批次目標以 `candidateMd5` 取代 `candidateSha256`，其他核心的目標格式與請求 ID 不變。
+API 不提供檔案大小，下載時只顯示已下載的大小。
+
+替換核心時，目的地 JAR 只要有任何開啟的檔案代碼（例如清單正在計算無法離線辨識的核心雜湊，或防毒軟體掃描）就會失敗。替換最多等待 5 秒讓這類讀取結束，仍失敗才回報錯誤。
 來源檢查依核心及版本分組。開發或部署時可用程序環境
 `INSTANCEHARBOR_PAPERMC_CONTACT_URL` 指定另一個有效的 HTTPS 聯絡網址。
 Spigot 1.8.8 的原生提交距離和同版本發布資訊各自核對。原生版本顯示落後只提供診斷資訊，Spigot 更新仍需使用已核對的本機 JAR。
 在「應用程式設定 → 核心更新」可開啟「預先下載核心更新」，預設關閉。開啟後，常駐 Manager
-會核對同版本線的 Paper 更新，並在工作區依 SHA-256 共用候選。準備期間各實例可繼續運行。
+會核對同版本線的 Paper、Velocity 與 Purpur 更新，並在工作區依 SHA-256（Purpur 下載前依官方 MD5）共用候選。準備期間各實例可繼續運行。
 確認更新且符合原有的停止條件後，管理端核對本機候選，再為各台分別備份及替換。
 最後一台已更新或移除管理，且目前無安裝使用該檔案時，Manager 會回收候選。關閉設定會停止背景下載，
 並回收已無安裝使用的預先下載副本。已準備的候選及待更新實例可在 Manager 重開後重新核對。
@@ -490,6 +896,16 @@ Spigot 1.8.8 的原生提交距離和同版本發布資訊各自核對。原生�
 在進度視窗或操作紀錄選擇「取消剩餘」，仍在排隊或準備候選 JAR 的項目會取消。
 已進入核心替換交易的項目會完成或保留結果供核對。已更新項目的備份可從單台核心維護還原。
 Manager 重開時先核對已進入替換交易的原請求，已取消的項目保持取消。其餘未進入交易的項目依原計畫重新核對登記與核心身分。
+
+單台核心維護與批次更新都標示目前的階段：核對更新來源、下載核心、使用已下載的核心、核對 SHA-256、備份目前的核心、替換核心。
+下載時，來源提供檔案大小（PaperMC fill API 的 `size`）就顯示有數值的進度條與「已下載 / 總大小」，例如 `23.4 / 52.7 MB`（1 MB 為 1024² 位元組）。
+來源沒有提供大小時退回無限進度條，只顯示已下載的大小，不推算百分比。
+
+- **單台**：GUI 以 `core_maintenance_with_progress` 指令執行 `core-install-latest`、`core-install` 與 `core-restore`，階段經 Tauri Channel 即時回報。
+- **批次**：由常駐 Manager 執行。目前項目的階段寫入 `core-batches/<批次 ID>.progress`，`core-batch-list` 讀出後附在執行中項目的 `progress` 欄位。
+  這個檔案只供顯示，遺失或過期都不影響批次結果；同一階段的位元組最多每 0.4 秒寫一次。
+- **同一核心只下載一次**：批次中相同 SHA-256（Purpur 為相同官方 MD5）的候選共用一份。開啟預先下載時，Paper、Velocity 與 Purpur 使用 `staging/core-prefetch`；其他情況放在
+  `staging/core-batch-candidates`。第二台起顯示「使用已下載的核心」，不顯示下載進度。沒有任何進行中的批次項目需要時，Manager 回收該候選；Purpur 的 `<MD5>.sha256` 紀錄與它指向的檔案一起回收。
 操作紀錄預設隱藏 90 天前已結案資料，
 保留原始紀錄及結果未確認的工作。
 
@@ -558,16 +974,34 @@ Paper 26.3 的共用插件 JAR 隔離實驗也可使用同一份唯讀 JAR，各
 安裝腳本接受有預先核對 SHA-256 的便攜包，可驗證版本切換、
 還原與解除安裝，安裝或解除安裝時須先退出該安裝位置的程序。
 RC2 使用系統提供的 Microsoft Visual C++ v14 x64 Runtime。1.0.0 起執行檔靜態連結 Visual C++ 執行階段（`.cargo/config.toml`），不再需要 Visual C++ 可轉散發套件。rc2 Setup 曾把 `vcruntime140.dll` 與 `vcruntime140_1.dll` 放在安裝資料夾；1.0 Setup 更新與解除安裝時會刪除這兩個檔案。GUI 另使用 Windows WebView2。
-### Windows x64 發行版封裝（1.0.0-rc2 與正式版）
+### Windows 發行版封裝（x64 與 ARM64；1.0.0-rc2 與正式版）
 
 完整步驟（取得 ConPTY 套件、建置、授權通知、ZIP 與 Setup）見 [docs/windows-distribution-licenses.md](windows-distribution-licenses.md) 的「Build a distribution」。
-從 repository 根目錄以 PowerShell 7 執行 `./build-product.ps1 -Release -ConsoleRuntimeSource <ConPTY .nupkg>`，使用已安裝的 MSVC、Windows SDK 與鎖定的前端依賴。
-用 `pack-windows.ps1` 將 release 執行檔、已核對的 ConPTY 與授權文件封裝成 ZIP。不要傳入 `-VCRuntimeDirectory`。
+從 repository 根目錄以 PowerShell 7 執行 `./packaging/build-product.ps1 -Release -Architecture <x64|arm64> -ConsoleRuntimeSource <ConPTY .nupkg>`，使用已安裝的 MSVC、Windows SDK 與鎖定的前端依賴。
+`-Architecture` 預設 `x64`；`arm64` 建置 `aarch64-pc-windows-msvc`，並從同一個 ConPTY 套件取出 `win-arm64` 的 `conpty.dll` 與 `arm64` 的 `OpenConsole.exe`。
+x64 電腦交叉建置 ARM64 需要 Rust 的 `aarch64-pc-windows-msvc` target 與 MSVC 的 ARM64 建置工具；沒有時改在 ARM64 電腦或 CI 建置。
+用 `packaging/pack-windows.ps1 -Architecture <x64|arm64>` 將 release 執行檔、已核對的 ConPTY 與授權文件封裝成 ZIP。不要傳入 `-VCRuntimeDirectory`。
+腳本核對執行檔的 PE Machine 與 ConPTY 雜湊都屬於該架構，並把架構寫進 ZIP 的 `manifest.json`（沒有這個欄位的舊 ZIP 視為 x64）。
+發行檔名一律是 `InstanceHarbor-<版本>-windows-<x64|arm64>.zip` 與 `InstanceHarbor-<版本>-windows-<x64|arm64>-setup.exe`；
+輸出檔名以 `InstanceHarbor-` 開頭卻與架構或版本不符時，兩個封裝腳本都拒絕。
 `1.0.0-rc2` 與正式版號（例如 `1.0.0`）是發行版：必須附授權通知與啟動說明；正式版另必須包含 `conpty.dll` 與 `OpenConsole.exe`，缺少時拒絕封裝。
-`build-product.ps1 -Release` 沒有 `-ConsoleRuntimeSource`（或環境變數 `IH_CONSOLE_RUNTIME_SOURCE`）時會失敗，詳見「伺服器後台」。
-接著用 `pack-windows-setup.ps1` 傳入 ZIP、預期 SHA-256 和既有 NSIS 編譯器。
-Setup 從通過雜湊核對的 ZIP 取得同一套執行檔。ZIP 使用者請先讀 `WINDOWS-GETTING-STARTED.txt`。
-Setup 每次執行都先檢查 WebView2 Runtime（登錄的版本號與該版本的 `msedgewebview2.exe` 都要存在，與程式啟動時找到的相同）；缺少時說明要安裝 Microsoft「Evergreen 獨立安裝程式」的 x64 版，
+`packaging/build-product.ps1 -Release` 沒有 `-ConsoleRuntimeSource`（或環境變數 `IH_CONSOLE_RUNTIME_SOURCE`）時會失敗，詳見「伺服器後台」。
+接著用 `packaging/pack-windows-setup.ps1` 傳入 ZIP、預期 SHA-256 和既有 NSIS 編譯器。
+Setup 從通過雜湊核對的 ZIP 取得同一套執行檔，架構取自 ZIP 的 `manifest.json`，以 `/DARCH=x64|arm64` 傳給 NSIS（沒有 `ARCH` 時拒絕編譯）。ZIP 使用者請先讀 `WINDOWS-GETTING-STARTED.txt`。
+
+Setup 本身在每台電腦上都是 32 位元 x86 程式，依原生 CPU 架構（`IsWow64Process2`）決定（規則在 `packaging/windows-setup-arch.nsh`，#66）：
+
+| Setup 架構 | x64 電腦 | ARM64 電腦（Windows 11） | ARM64 電腦（Windows 10）或 x86 電腦 |
+| --- | --- | --- | --- |
+| x64 | 安裝 | 警告後詢問是否仍要安裝；靜默安裝直接繼續 | 拒絕（退出碼 2） |
+| arm64 | 拒絕（退出碼 2） | 安裝 | 拒絕（退出碼 2） |
+
+x64 版在 ARM64 電腦上的警告說明：Windows 以模擬執行 x64 程式，InstanceHarbor 與伺服器後台可能變慢、較耗電，部分 Windows 底層元件（例如載入的 DLL）在模擬下可能無法使用，並建議改用 `windows-arm64` 的 Setup。選「否」時退出碼為 4。
+Setup 把架構寫在解除安裝登錄的 `Architecture` 值（`x64` 或 `arm64`）；#66 之前的安裝沒有這個值，視為 x64。
+已安裝另一個架構時，Setup 先說明「目前是 X 版，會換成 Y 版，工作區、伺服器與設定都會保留」（取消時退出碼為 4，靜默安裝直接繼續），
+再照一般更新流程在原範圍與資料夾替換檔案。
+
+Setup 每次執行都先檢查 WebView2 Runtime（登錄的版本號與該版本的 `msedgewebview2.exe` 都要存在，與程式啟動時找到的相同）；缺少時說明要安裝 Microsoft「Evergreen 獨立安裝程式」中與 Setup 相同架構的版本（x64：`linkid=2124701`，ARM64：`linkid=2099616`），
 可直接開啟 Microsoft 下載，並在寫入前停止（靜默安裝回傳退出碼 3）。InstanceHarbor 每次啟動也做同樣檢查，
 缺少時提示後結束，不會留下沒有視窗的背景程序。
 這個提示不需 GUI 啟動即可決定語言：先唯讀讀取將使用的工作區 `preferences.json` 的語言設定；
@@ -592,10 +1026,85 @@ Setup 的對話框用同一條系統語言規則。
   等待頁只提供「開啟 InstanceHarbor」與「取消」；取消時退出碼為 4，不改動已安裝的檔案。標記檔釋放後自動進入安裝頁。
 - 靜默安裝（`/S`）不等待伺服器：有伺服器沒有停止或狀態讀不到時立即失敗，退出碼為 5，不改動已安裝的檔案。
   伺服器都已停止時自動關閉 GUI 與 Manager，最多等 30 秒標記檔釋放，仍被占用時退出碼為 2。
-- 等待頁各狀態的文字對應（`windows-setup-close.nsh`）由 `tests/verify-windows-setup-version.ps1` 一併驗證。版本順序與 WebView2 偵測由 `tests/verify-windows-setup-version.ps1 -Compiler <makensis.exe>` 驗證。
+- 等待頁各狀態的文字對應（`packaging/windows-setup-close.nsh`）由 `tests/verify-windows-setup-version.ps1` 一併驗證。版本順序、架構規則（`tests/windows-setup-arch.nsi`）與 WebView2 偵測由 `tests/verify-windows-setup-version.ps1 -Compiler <makensis.exe>` 驗證。
 Windows WebView2 與伺服器所需的 Java 由電腦提供。
 
-Setup 安裝在 `%LOCALAPPDATA%/Programs/InstanceHarbor`，在「開始」與已安裝的應用程式中登記為 InstanceHarbor。
+#### 安裝範圍與位置（#38）
+
+新安裝時，Setup 在歡迎頁後詢問安裝範圍，再顯示資料夾頁。規則在 `packaging/windows-setup-scope.nsh`。
+
+| 範圍 | 預設資料夾 | 權限 | 解除安裝登錄與「開始」捷徑 |
+|---|---|---|---|
+| 只為目前使用者安裝（預設） | `%LOCALAPPDATA%\Programs\InstanceHarbor` | 不需要系統管理員權限 | `HKCU`、目前使用者的「開始」 |
+| 為這台電腦的所有使用者安裝 | `%ProgramFiles%\InstanceHarbor` | 安裝、更新、修復與解除安裝都需要 UAC 確認 | `HKLM`、所有使用者的「開始」 |
+
+- 兩種範圍的工作區都在每位使用者自己的 `%LOCALAPPDATA%\InstanceHarbor`。Setup 只計算執行 Setup 的使用者預設工作區裡的伺服器台數。
+  一般使用者以**另一位系統管理員的帳密**核准 UAC（over-the-shoulder）時，提升權限的 Setup 以那位系統管理員的身分執行，
+  讀不到原使用者的工作區：等待頁不會顯示原使用者的伺服器台數，只會等安裝檔案被釋放（依程式邏輯，靜默安裝最多等 30 秒後退出碼 2，不改動檔案），
+  所以請原使用者先停止伺服器並結束 InstanceHarbor。等待頁的「開啟 InstanceHarbor」可能以那位系統管理員的身分開啟。
+  這個情境沒有自動化驗證。
+- Setup 一律以一般權限啟動（`RequestExecutionLevel user`），所以 GUI 的自動更新（#65）可以直接啟動它。
+  需要所有使用者範圍時，Setup 以 `runas` 重新啟動自己並等待那份 Setup 結束，再以它的退出碼結束。
+  使用者拒絕 UAC 時不做任何變更，退出碼為 4；無法提升權限時退出碼為 2。範圍頁在沒有系統管理員權限時，
+  「下一步」按鈕顯示 UAC 盾牌圖示；提升權限的那份 Setup 從資料夾頁繼續。
+  以系統管理員權限執行的 Setup 不會用系統管理員權限開啟 InstanceHarbor：等待頁的「開啟 InstanceHarbor」改由 Explorer 開啟「開始」捷徑。
+- 資料夾必須是本機磁碟上的完整路徑，不能是磁碟根目錄、相對路徑或網路資料夾；已有任何檔案（包含隱藏檔）的資料夾一律拒絕，
+  所以解除安裝只刪除 Setup 安裝的檔案，之後才加入的檔案與資料夾會保留。
+  - 只為目前使用者：拒絕 `Program Files`、`Program Files (x86)` 與 Windows 資料夾（即使 Setup 有系統管理員權限），
+    並實際試著建立資料夾與一個檔案，失敗時拒絕；試完只移除試驗時建立的資料夾。
+  - 所有使用者：拒絕使用者設定檔資料夾（`C:\Users` 底下）內的位置。選在 `Program Files` 以外時，Setup 把新資料夾的擁有者設為
+    Administrators，移除繼承的權限，只給 SYSTEM 與 Administrators 完整控制、Users 讀取與執行。之後的更新會以系統管理員權限執行
+    已安裝的 `ihctl.exe`，所以不能讓一般使用者替換它。上層資料夾若允許一般使用者改名或刪除子資料夾，仍可能被替換；
+    建議使用 `Program Files`。
+- 更新、修復與降級沿用已登記的範圍與資料夾，不再詢問。要更換範圍或資料夾，需要先解除安裝。
+  已有另一種範圍的安裝、`/D=` 指向已登記以外的資料夾，或兩種範圍同時有登記時，Setup 說明原因並拒絕（退出碼 2）。
+  無法核對的舊安裝（未登記但預設資料夾有 InstanceHarbor 檔案，或任一範圍的「開始」捷徑已存在）同樣拒絕。
+- 所有使用者範圍的安裝也會被**其他使用者**的 GUI、Manager 與 Host 占用。等待頁與靜默安裝逾時的訊息會說明這件事；
+  Setup 無法讀取或關閉其他使用者的程式，只能等它們結束。
+- 靜默安裝參數：`/S` 靜默；`/CurrentUser` 或 `/AllUsers` 指定新安裝的範圍（兩者同時使用時拒絕）；`/D=<資料夾>` 指定新安裝的資料夾，
+  必須是最後一個參數且不加引號；不是完整路徑的 `/D=` 會被 NSIS 本身忽略，Setup 改用該範圍的預設資料夾。例如 `InstanceHarbor-<版本>-windows-x64-setup.exe /S /AllUsers /D=D:\Apps\InstanceHarbor`。
+  更新時可以省略範圍與資料夾；指定時必須與已登記的相同。`/Elevated` 與 `/Continue` 只供 Setup 提升權限時內部使用。
+- 解除安裝程式依自己所在的資料夾核對 `HKCU` 或 `HKLM` 的登錄；所有使用者範圍沒有系統管理員權限時，同樣以 UAC 重新啟動自己。
+
+驗證方式：
+
+- `tests/verify-windows-setup-version.ps1 -Compiler <makensis.exe>` 一併編譯 `tests/windows-setup-scope.nsi`，在主機上檢查範圍決策與資料夾規則
+  （只在暫存資料夾建立與刪除資料夾，Program Files 與 Windows 資料夾在寫入前就被拒絕）。
+- `tests/acceptance/verify-windows-setup-scope.ps1` 是 Windows Sandbox 驗收，**不在主機安裝任何東西**。它以 `packaging/pack-windows-setup.ps1`
+  從已核對的 ZIP 建立 Setup，另以同一份檔案建立下一個修補版號的 Setup，寫出 `.wsb` 並啟動 Sandbox，最後列出 PASS／FAIL：
+
+  ```powershell
+  ./tests/acceptance/verify-windows-setup-scope.ps1 -Compiler <makensis.exe> -Package <ZIP> -PackageSha256 <SHA-256> -FakeServer <controlled-server.exe> -SandboxFix <含 Install-CjkFonts.ps1 的資料夾> -Evidence <新資料夾>
+  ```
+
+  `-SandboxFix` 是維護者的 Sandbox 修正資料夾（繁中字型連結與可用的 WebView2），唯讀對映到 Sandbox 的 `C:\CjkSetup`，
+  並在登入時先執行它。`-OnlyUac` 只跑下面的第二階段；`-OnlyExtra` 只跑英文介面、UAC 按「否」與一般使用者這幾組案例
+  （與 `-OnlyUac` 一起使用時只跑後兩組）。
+
+  `-FakeServer` 是 `tests/controlled-server.rs` 編譯出的測試替身（見 `tests/acceptance/verify-resident-manager.ps1`）。Sandbox 沒有 Visual C++ 執行階段，必須以 `rustc --edition 2021 -C target-feature=+crt-static tests/controlled-server.rs -o <資料夾>\java.exe` 靜態連結編譯；動態連結的替身在 Sandbox 內無法啟動，伺服器相關案例會以 `JavaProbeFailed` 失敗。
+  Sandbox 帳號預設是已提升權限的系統管理員，UAC 關閉；第一階段在這個狀態驗證兩種範圍的安裝、修復、更新、降級、執行中等待、
+  其他使用者占用、資料夾規則、互動頁面與解除安裝；最後以**只有英文**的測試用 Setup 核對範圍頁、資料夾頁、等待頁與錯誤訊息的英文文字。
+  這份 Setup 由腳本在 `-Evidence` 內複製 `windows-setup.nsi`、移除繁中字串後編譯，只供測試、不會發布。
+  只改語言判斷不夠：`.onInit` 裡的訊息（修復或更新的詢問、範圍衝突）使用 NSIS 啟動時自行選的語言，不是 `.onInit` 設定的 `$LANGUAGE`。
+  接著腳本開啟 UAC 並重開 Sandbox，第二階段以 medium integrity 執行：
+  一般權限的目前使用者安裝、經 UAC 的所有使用者安裝（先設為不詢問直接提升）、以 CreateProcess 啟動的更新、解除安裝、
+  範圍頁提升權限後由資料夾頁接續，再改為需要確認：UAC 確認視窗出現，由已提升的小幫手結束確認視窗（「無法以系統管理員權限啟動」、退出碼 2）。
+  之後腳本以這個工作階段 `winlogon.exe` 的 SYSTEM 權杖啟動 SYSTEM 小幫手（`C:\ih-agent`）：UAC 確認視窗以 SYSTEM 執行，
+  只有同等級的程序能按它的按鈕。小幫手以 UI Automation 按「否」（Windows 回傳 `ERROR_CANCELLED`：中英文都顯示「沒有取得確認」，
+  互動時留在範圍頁，靜默時退出碼 4），也記錄確認視窗的文字。接著以一般使用者帳號（以帳密啟動的程序）執行 Setup：
+  自動拒絕時退出碼 2；要求輸入認證時按「否」退出碼 4。一般使用者的 PowerShell 內不要用 `Start-Process -Wait` 等待 Setup，
+  Windows PowerShell 5.1 的 `-Wait` 會連子程序一起等，曾讓這個案例看起來停住；改用 `Process.Start` 與 `WaitForExit`。
+  以另一位系統管理員帳密核准（over-the-shoulder）沒有自動化：小幫手能把密碼填進確認視窗，但確認視窗仍回報密碼錯誤，
+  所以這個情境依「安裝範圍與位置」的說明手動驗證。
+  證據寫在 `-Evidence\out`（`run.log`、截圖、`consent-helper.txt`、`consent-agent.log`、`watch-*.log`）。截圖只有在主機上看得到 Sandbox 視窗時才有內容，
+  UAC 確認視窗本身也不會出現在截圖裡，所以檢查以 `run.log` 與 `consent-agent.log` 記錄的視窗文字為準。
+  主機上監看 `run.log` 時不要讓檔案一直開著（例如 `tail -f`）：Sandbox 寫不進去，腳本會在重試後停止；改用短暫讀取。
+  字型修正腳本重開 Sandbox 後偶爾不會再執行登入指令，這時 `run.log` 不會出現，關閉 Sandbox 重跑即可；
+  登入指令啟動後又停止時，原因寫在 `started.txt`。
+
+#### 安裝位置與工作區
+
+Setup 預設安裝在 `%LOCALAPPDATA%/Programs/InstanceHarbor`（所有使用者範圍為 `%ProgramFiles%/InstanceHarbor`），在「開始」與已安裝的應用程式中登記為 InstanceHarbor。
 雙擊便攜版或已安裝的 `InstanceHarbor.exe`，預設使用 `%LOCALAPPDATA%/InstanceHarbor/workspaces/default`。
 以腳本直接啟動時，`IH_WORKSPACE` 可指定已初始化的工作區。Setup 建立的「開始」捷徑固定使用正式預設工作區。
 需要隔離多個候選時，請明確指定各自的工作區。這個版本第一次啟動會建立預設工作區，不會自動遷移舊版資料。
@@ -603,11 +1112,11 @@ Setup 安裝在 `%LOCALAPPDATA%/Programs/InstanceHarbor`，在「開始」與已
 解除安裝前先從 GUI 正常停止各台伺服器，再從系統匣選「結束」，一併關閉 GUI 與該工作區的 Manager。
 也可以改用該安裝的 `ihctl.exe WORKSPACE manager-exit`。
 卸載會保留工作區與日誌。要測試回退可先備份工作區，解除安裝 Setup，再用已驗證的舊 ZIP 開啟同一工作區。
-便攜安裝可用 `install-windows.ps1 -Action Rollback` 切回已安裝的前一版，包含 GUI 檔名仍為 `instanceharbor-v2.exe` 的候選。保留工作區中的新舊設定，重開後先核對再啟動伺服器。
+便攜安裝可用 `packaging/install-windows.ps1 -Action Rollback` 切回已安裝的前一版，包含 GUI 檔名仍為 `instanceharbor-v2.exe` 的候選。保留工作區中的新舊設定，重開後先核對再啟動伺服器。
 
 ### 同時使用正式版與開發版
 
-在 repository 根目錄執行 `npm run dev` 或 `./launch-development.ps1`。第一次會建置開發版，
+在 repository 根目錄執行 `npm run dev` 或 `./scripts/launch-development.ps1`。第一次會建置開發版，
 並依 checkout 路徑建立專用工作區。後續會使用同一工作區。從 Windows「開始」的 Setup 捷徑啟動時，
 會使用正式版與正式預設工作區。兩版可同時開啟，再次啟動同一版時會定位該版原視窗。
 
@@ -636,9 +1145,9 @@ Setup 安裝在 `%LOCALAPPDATA%/Programs/InstanceHarbor`，在「開始」與已
 需要重新建置開發版，或手動指定另一個開發工作區時，可使用下列入口。
 
 ```powershell
-./launch-development.ps1 -Build
+./scripts/launch-development.ps1 -Build
 $devWorkspace = Join-Path $env:LOCALAPPDATA 'InstanceHarbor Dev/workspaces/my-feature'
-./launch-development.ps1 -Workspace $devWorkspace -Initialize
+./scripts/launch-development.ps1 -Workspace $devWorkspace -Initialize
 ```
 
 開發工作區必須是 `%LOCALAPPDATA%/InstanceHarbor Dev/workspaces` 的直接子目錄，
@@ -663,18 +1172,34 @@ cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --features de
 
 | 正式版（藍） | 開發版（紅） | 使用位置 |
 |---|---|---|
-| `src-tauri/icons/icon.ico` | `src-tauri/icons/icon-dev.ico` | 執行檔資源 32512：檔案總管、工作列、Alt+Tab、標題列、系統匣 |
+| `src-tauri/icons/icon.ico` | `src-tauri/icons/icon-dev.ico` | 執行檔資源 32512（檔案總管、捷徑、解除安裝清單、系統匣）與 Tauri 預設視窗圖示（標題列、工作列、Alt+Tab） |
 | `src/assets/instanceharbor-brand.png` | `src/assets/instanceharbor-brand-dev.png` | 側欄品牌圖 |
 
-建置時自動選用，不需要手動切換：`build.rs` 依 `development-channel` feature 選 ICO（`src-tauri/src/app_icon.rs`），
-`build-product.ps1 -Development` 以 Vite mode `development-channel` 建置前端，`vite.config.ts` 據此選側欄圖。
-系統匣圖示讀取執行檔資源，所以跟著執行檔切換。
+每個通道用哪些圖檔只記在 `src-tauri/icons/channels.json`（#116），其他地方一律讀它，不各自寫圖檔路徑：
+
+| 使用處 | 如何取得 |
+|---|---|
+| 執行檔資源（`InstanceHarbor.exe`、`InstanceHarborDev.exe`、`ihctl.exe`） | `build.rs` 經 `src-tauri/src/app_icon.rs` 的 `for_channel` 取得 ICO，交給 tauri-build 嵌入 |
+| 主視窗與原生 Console 檢視器視窗的標題列、工作列、Alt+Tab | `build.rs` 把同一個 ICO 寫進 `TAURI_CONFIG` 的 `bundle.icon`；`main.rs` 的 `tauri_context()` 是唯一的 `generate_context!`，兩種視窗都用它的預設視窗圖示 |
+| Manager 系統匣 | `manager_tray.rs` 以 `app_icon::resource_id()` 讀執行檔資源 |
+| 捷徑、解除安裝清單 | 指向執行檔，顯示執行檔資源 |
+| 側欄品牌圖（GUI 與 `preview/`） | `vite.config.ts` 的 `brandLogoAlias` 依 Vite mode 讀 manifest，元件只匯入 `@brand-logo` |
+| 建置檢查與紅色圖產生 | `packaging/verify-app-icon.ps1 -Channel`、`packaging/build-product.ps1`、`packaging/generate-development-icons.py` 讀 manifest |
+| Setup 安裝程式圖示 | 例外：Setup 只建置正式版，`packaging/windows-setup.nsi` 仍直接寫藍色 ICO |
+
+Windows 主控台後援（`Window` 層級，真正的 console 視窗）由 Windows 繪製，顯示主控台主機的圖示，不在本表範圍。
+
+建置時自動選用，不需要手動切換：`build.rs` 依 `development-channel` feature 選 ICO，
+`packaging/build-product.ps1 -Development` 以 Vite mode `development-channel` 建置前端，`vite.config.ts` 據此選側欄圖。
+
+`tauri.conf.json` 沒有 `bundle.icon` 時，tauri-codegen 2.6 一律把 `icons/icon.ico` 編進執行檔當預設視窗圖示，
+與嵌入的執行檔資源無關；所以 #116 之前開發版的系統匣與執行檔是紅色，標題列、工作列與 Alt+Tab 卻是藍色。
 
 更換藍色圖示後，在 repository 根目錄重新產生紅色版並一起提交（只用 Python 標準函式庫）：
 
 ```powershell
-python generate-development-icons.py
-python generate-development-icons.py --check
+python packaging/generate-development-icons.py
+python packaging/generate-development-icons.py --check
 ```
 
 `--check` 確認紅色檔只改了色相、尺寸與目錄欄位相同，並確認藍色版仍是藍色、紅色版是紅色。
@@ -682,16 +1207,19 @@ python generate-development-icons.py --check
 
 防止正式版誤用紅色圖示的檢查：
 
-- `cargo test` 的 `app_icon` 測試：正式版設定必須嵌入 `icons/icon.ico`，開發版必須嵌入 `icons/icon-dev.ico`，兩檔尺寸相同但內容不同。
-- `build-product.ps1` 建置後以 `verify-app-icon.ps1` 讀出 `InstanceHarbor.exe`（或 `InstanceHarborDev.exe`）與 `ihctl.exe` 內嵌的圖示，
+- `cargo test` 的 `app_icon` 測試：嵌入的 ICO 與 `TAURI_CONFIG` 的 `bundle.icon` 都是該通道在 manifest 的 ICO，兩通道的 ICO 尺寸相同但內容不同。
+- `cargo test` 的 `window_icon_tests`：`tauri_context()` 的預設視窗圖示在正式版是藍色、開發版是紅色。
+- `node --test src/channel-icons.test.mjs`：除了 manifest、Markdown 文件與 Setup，任何受版控的檔案寫出圖檔名或資源編號就失敗；
+  Rust 程式只能有一個 `generate_context!`，設定圖示的呼叫只能是系統匣經 `app_icon` 的那一處。新增顯示圖示的地方時，向 `app_icon.rs`（Rust）或 manifest（其他語言）取得。
+- `packaging/build-product.ps1` 建置後以 `packaging/verify-app-icon.ps1 -Channel` 讀出 `InstanceHarbor.exe`（或 `InstanceHarborDev.exe`）與 `ihctl.exe` 內嵌的圖示，
   逐位元組比對該版本應使用的 ICO；並確認前端只含該版本的側欄圖。不符時建置失敗。
 
 讀出執行檔內嵌的圖示並另存為 ICO，再產生紅藍對照圖：
 
 ```powershell
-./verify-app-icon.ps1 -Binary <正式版 exe> -Export $env:TEMP/product.ico
-./verify-app-icon.ps1 -Binary <開發版 exe> -Export $env:TEMP/development.ico
-python generate-development-icons.py --comparison $env:TEMP/icon-comparison.png --product $env:TEMP/product.ico --development $env:TEMP/development.ico
+./packaging/verify-app-icon.ps1 -Binary <正式版 exe> -Export $env:TEMP/product.ico
+./packaging/verify-app-icon.ps1 -Binary <開發版 exe> -Export $env:TEMP/development.ico
+python packaging/generate-development-icons.py --comparison $env:TEMP/icon-comparison.png --product $env:TEMP/product.ico --development $env:TEMP/development.ico
 ```
 
 ### 版本與 commit
@@ -700,10 +1228,10 @@ python generate-development-icons.py --comparison $env:TEMP/icon-comparison.png 
 工作目錄有未提交的變更（包括未追蹤的檔案）時加上 `-dirty`，例如 `33dfd35-dirty`。
 沒有 Git 或不在 Git checkout 時，值為 `unknown`，建置不會失敗。
 
-- `build-product.ps1` 讀取 `git rev-parse HEAD` 與 `git status --porcelain`，把結果放進 `IH_BUILD_COMMIT` 傳給 Rust 建置，
+- `packaging/build-product.ps1` 讀取 `git rev-parse HEAD` 與 `git status --porcelain`，把結果放進 `IH_BUILD_COMMIT` 傳給 Rust 建置，
   建置後確認 `ihctl --version` 報告同一個值，並寫入 `build-manifest.json` 的 `commit`。
 - 直接執行 `cargo build` 時，`src-tauri/build.rs` 自己向 Git 查詢。它在 commit、切換分支或暫存變更後重新查詢，
-  但只修改檔案、沒有暫存時不會重新查詢，所以 `-dirty` 可能沒有更新。需要準確的值時使用 `build-product.ps1`。
+  但只修改檔案、沒有暫存時不會重新查詢，所以 `-dirty` 可能沒有更新。需要準確的值時使用 `packaging/build-product.ps1`。
 - 手動設定 `IH_BUILD_COMMIT` 時，值必須是七位小寫十六進位（可加 `-dirty`）或 `unknown`，否則 Rust 建置失敗。
 
 `ihctl --version` 輸出 `InstanceHarbor CLI 1.0.0 (33dfd35)`，開發版為 `InstanceHarbor Dev CLI 1.0.0 (33dfd35)`。
@@ -711,6 +1239,63 @@ python generate-development-icons.py --comparison $env:TEMP/icon-comparison.png 
 GitHub 按鈕用預設瀏覽器開啟固定的 `https://github.com/Command1264/InstanceHarbor` 與其 `/issues`，頁面只傳送連結名稱，不傳送網址。
 授權按鈕用記事本開啟執行檔旁的 `LICENSE` 與 `THIRD-PARTY-NOTICES.txt`。開發版與本機建置沒有這兩個檔案，按鈕會停用。
 GUI 診斷紀錄的 `gui-start` 事件也記錄 `commit`。
+
+### 應用程式更新
+
+「應用程式設定 → 應用程式更新」檢查 GitHub Releases 是否有比目前更新的 InstanceHarbor（#65），由使用者決定是否下載與安裝。
+不會自動下載或安裝。
+
+- **更新通道**：「正式版」（預設）只看正式版；「預發行版（包含正式版）」也看預發行版。版號支援預發行字尾，
+  依 SemVer 排序，字尾中的數字以數值比較，所以 `1.0.0-rc2` < `1.0.0-rc10` < `1.0.0`、`1.1.0-rc.1` < `1.1.0`
+  （`src-tauri/src/app_version.rs`）。標為正式版但版號有預發行字尾的 Release 也不會出現在正式版通道。
+- **不建議降級**：只提示比目前版本新的版本。從預發行通道切回正式版、目前版本比最新正式版新時，不提示任何更新。
+- **查詢**：只送一個 `GET https://api.github.com/repos/Command1264/InstanceHarbor/releases?per_page=10`，
+  經 Windows 內建的 `curl.exe`（與核心查詢相同的 `core_source::fetch_status`：不讀使用者的 curl 設定、只允許 HTTPS、
+  連線 4 秒、總計 8 秒、回應最多 4 MiB、不重試）。User-Agent 為 `InstanceHarbor/<版本>`，不附帶使用者或工作區資料。
+  略過草稿與不是版號的 tag。
+- **自動檢查**：預設開啟，GUI 啟動時檢查，24 小時內最多一次（以上次開始檢查的時間計算；系統時間被調回時視為到期）。
+  可在設定頁關閉，關閉後「立即檢查」仍可用。Manager 與 Host 不檢查。自動檢查安靜執行，不顯示進度。
+- **失敗**：沒有網路、逾時、GitHub 限制次數（403／429）或回應無法讀取時不跳出視窗，也不阻擋其他操作；
+  只在「應用程式更新」與「關於」的「上次檢查」下顯示失敗原因。上次成功的結果保留；檢查失敗時不會顯示「已是最新版本」。
+- **通知**：「應用程式更新」與「關於」顯示「有新版本 X」（預發行版為「有新的預發行版 X」）和「開啟發行頁面」按鈕；
+  側欄的產品名稱下方顯示「新版本 X」，按下後開啟「應用程式更新」，不擋任何操作。
+  「開啟發行頁面」只把 tag 傳給 `open_update_release`，由後端核對版號格式後組成
+  `https://github.com/Command1264/InstanceHarbor/releases/tag/<tag>`，頁面不傳送網址。
+- **選擇檔案**：依「平台 × 架構 × 安裝方式」選 Release asset。平台與架構有 `windows-x64` 與 `windows-arm64`
+  （`app_update.rs` 的 `PLATFORMS` 對照表，以執行檔**建置時**的架構決定，#66）。x64 版在 ARM64 電腦上模擬執行時仍選 x64 檔案，
+  不會自行換架構；要換成 ARM64 版請手動執行 ARM64 的 Setup。執行檔旁有安裝標記檔
+  `instanceharbor.install` 時是安裝版，選 `InstanceHarbor-<版本>-windows-<架構>-setup.exe`；沒有時是便攜版，選
+  `InstanceHarbor-<版本>-windows-<架構>.zip`。檔名必須完全相同，下載網址必須是
+  `https://github.com/Command1264/InstanceHarbor/releases/download/<tag>/<檔名>`，並且有 `sha256:` 開頭的 `digest`。
+  沒有這個檔案時顯示「此版本尚未提供適用於 windows-arm64 的檔案」（依目前架構），不改用其他架構的檔案；檔案在但網址或 SHA-256 不符時顯示不提供。
+- **儲存**：設定與上次結果寫在工作區的 `app-update.json`（以 `app-update.lock` 序列化讀改寫），不放進 `preferences.json`，
+  所以回退到不認識這些欄位的舊版仍能讀取外觀設定。檔案讀不到或不是 JSON 時視為預設值。
+  上次讀到的 Release 清單也存在這裡，所以重開 GUI 或切換通道不必重新查詢。
+- **IPC**：`app-update-status`、`app-update-check auto|manual`（`auto` 只在到期時查詢）、`app-update-settings <stable|prerelease> <true|false>`，
+  以及下面的 `app-update-download`、`app-update-install`、`app-update-reveal`、`app-update-cleanup`。
+
+下載與安裝（「最新版本」列的第一個按鈕依狀態顯示「下載更新」、「安裝更新」或「開啟所在資料夾」）：
+
+- **下載**（`app-update-download <tag>`）：只下載上次檢查選出的檔案（tag 必須相同，網址與 `digest` 的規則同上）。
+  經系統 `curl.exe` 下載：只允許 HTTPS（含轉址，GitHub 會轉到它的檔案主機）、最多轉址 5 次、連線 10 秒、總計 15 分鐘、
+  大小上限為 GitHub 公布的大小。先寫成 `<檔名>.part`，大小與 SHA-256 都和 GitHub 公布的相同才改名為正式檔名；
+  不符時刪除並回報（「下載的檔案與 GitHub 公布的 SHA-256 不符，已刪除，不會執行」）。同一時間只允許一個下載（`app-update-download.lock`）。
+- **位置與清理**：工作區的 `staging/updates/<版本>/<檔名>`，最多保留一個版本：下載新版本前刪除其他版本資料夾。
+  GUI 每次啟動先執行 `app-update-cleanup`，刪除版本小於或等於目前版本的資料夾，也就是更新完成後的下一次啟動會刪除安裝檔。
+  只處理名稱是版號的資料夾，略過連結與 junction；「清除快取」不處理這個資料夾。
+- **安裝版**（`app-update-install <tag>`）：按「安裝更新」先顯示確認視窗（「安裝 InstanceHarbor X？」，說明會關閉 InstanceHarbor 與管理服務、
+  有伺服器在執行時安裝程式會等待且不替使用者停止伺服器）。確認後以拒絕寫入的方式開啟檔案，再核對一次大小與 SHA-256，
+  持有這個檔案直到 Setup 啟動，所以核對過的檔案就是執行的檔案。之後的流程是 #61 的 Setup：關閉 GUI 與 Manager，有伺服器在執行時顯示台數並等待。
+  Setup 尚未簽章，SHA-256 只能證明檔案和 GitHub Release 上的一致。
+- **便攜版**（`app-update-reveal <tag>`）：不替換執行中的檔案。核對後用檔案總管開啟所在資料夾並選取 ZIP，
+  由使用者結束 InstanceHarbor 後自行解壓縮替換。
+- 安裝版與便攜版依執行檔旁是否有 `instanceharbor.install` 判斷；後端拒絕便攜版安裝與安裝版開啟資料夾。
+
+開發版可用下列環境變數改從本機檔案讀取，用來驗收而不連線 GitHub、不下載真正的 Release 檔案。
+這兩個環境變數只在 `development-channel` feature 編譯，正式版沒有這段程式。
+
+- `IH_DEV_UPDATE_RELEASES=<JSON 檔>`：Release 清單（格式同 GitHub API 回應）。
+- `IH_DEV_UPDATE_ASSETS=<資料夾>`：下載時改從這個資料夾複製同名檔案，之後一樣核對大小與 SHA-256。
 
 ### 儲存位置
 
@@ -722,7 +1307,7 @@ GUI 診斷紀錄的 `gui-start` 事件也記錄 `commit`。
 | 測試管理員 | 工作區的 `test-administrators.json` 與 `plugin-cache/luckperms/` | 只存在本機；見「測試管理員權限」 |
 | GUI 診斷紀錄 | `<應用程式資料夾>\logs\gui-*.jsonl`（正式）、`InstanceHarbor Dev\logs\<名稱>\gui-*.jsonl`（開發） | 1.0 之前寫在 `<應用程式資料夾>\v2\logs`；舊檔留在原處，可以手動刪除。每個資料夾各有 16 MiB 上限 |
 | WebView2 資料 | `<應用程式資料夾>\webview`（正式）、`InstanceHarbor Dev\webviews\<名稱>`（開發） | 啟動腳本已設定 `WEBVIEW2_USER_DATA_FOLDER` 時，正式版改用該資料夾；開發版一律使用左欄位置 |
-| Setup 安裝位置 | `Programs\InstanceHarbor` | 解除安裝登錄 `InstanceHarbor-Desktop`，安裝租約檔 `instanceharbor.install` |
+| Setup 安裝位置 | `Programs\InstanceHarbor`（只為目前使用者）；所有使用者範圍在 `%ProgramFiles%\InstanceHarbor`，兩者都可在新安裝時改選 | 解除安裝登錄 `InstanceHarbor-Desktop`（`HKCU` 或 `HKLM`），安裝租約檔 `instanceharbor.install` |
 
 GUI 診斷紀錄每次啟動寫一組檔案，檔名為 `gui-<GUI 啟動的本機時間 yyyyMMdd-HHmmss>-<PID>-<分段序號>.jsonl`，
 例如 `gui-20261125-060415-56824-1.jsonl`。單檔寫到 2 MiB 時，最後一行寫入 `segment-full` 事件與下一段的檔名，
@@ -733,7 +1318,23 @@ GUI 診斷紀錄每次啟動寫一組檔案，檔名為 `gui-<GUI 啟動的本�
 比較的是筆數與錯誤代碼，不比較回傳值。真的無法寫入（磁碟已滿、沒有存取權）時，GUI 警告並顯示上表的資料夾。
 
 1.0 之前的版本把 WebView2 資料放在 `%LOCALAPPDATA%\local.instanceharbor.v2`（開發版 `local.instanceharbor.v2.dev`）。
-裡面只有介面快取，1.0 不再使用，可以手動刪除。`<應用程式資料夾>` 下的 `diagnostics` 與 `lifecycle` 屬於 V1，1.0 不讀寫它們。
+裡面只有介面快取，1.0 不再使用，可以手動刪除，或用下面的「清除快取」。`<應用程式資料夾>` 下的 `diagnostics` 與 `lifecycle` 屬於 V1，1.0 不讀寫它們。
+
+#### 清除快取
+
+「應用程式設定 → 清除快取」先列出每一類項目與大小，按「清除快取」並確認後才刪除。只處理下列明確位置：
+
+| 類別 | 位置 | 說明 |
+|---|---|---|
+| 核心下載暫存 | 工作區 `staging` 內名稱完全符合 `download-<SHA-256>`、`pending-download-<PID>-<時間>`、`core-download-<PID>-<時間>` 的資料夾 | 建立中的工作持有 `download-<SHA-256>.lock`，或寫入暫存的程序仍在執行時，標示為使用中並略過 |
+| 舊版介面快取 | `%LOCALAPPDATA%\local.instanceharbor.v2`（開發版 `local.instanceharbor.v2.dev`） | 1.0 以前的 WebView2 資料 |
+| 沒有實例使用的共用核心 | 工作區 `shared-cores` 內名稱完全符合 `<SHA-256>.jar` 的檔案 | 只列出 NTFS 檔名只剩共用區自己那一個、也沒有程序開啟的檔案（見「共用核心」）。刪除前在該檔案的鎖下重新核對檔名數量 |
+| 介面快取（WebView2） | 上表「WebView2 資料」的位置 | GUI 執行中無法刪除。清除時在工作區寫入 `webview-cache-clear.json`，下次啟動 GUI、WebView2 開啟前刪除；開發版只影響該工作區自己的資料夾。啟動腳本以 `WEBVIEW2_USER_DATA_FOLDER` 指定其他資料夾時不提供清除 |
+
+清單與刪除時都略過連結與 junction，不刪除其他檔名，也不以萬用字元決定目標；`staging` 內的建立暫存（`gui-create-*`）、續做紀錄、`core-prefetch` 與工作區其他資料都不在範圍內。
+確認後若清單已變更（例如有新的下載），會要求重新核對。刪除失敗的項目逐項列出原因（檔案使用中、沒有存取權限等），不影響其他項目。
+排定的 WebView2 刪除失敗時保留排定與原因，設定頁顯示原因，下次啟動再試一次；結果也寫入 GUI 診斷紀錄（`webview-cache-cleared`／`webview-cache-clear-failed`）。
+
 
 工作區的 `workspace.json` 記錄格式值。1.0 新建的工作區寫入 `instanceharbor-workspace-1`。
 rc2 與開發版建立的工作區保留 `instanceharbor-v2-windows-preview-1`；1.0 照常開啟且不改寫，所以舊版仍能開啟它們。
@@ -744,10 +1345,27 @@ rc2 與開發版建立的工作區保留 `instanceharbor-v2-windows-preview-1`�
 `ihctl WORKSPACE recovery-key-status` 可讀取本機 DPAPI 金鑰狀態，
 `ihctl WORKSPACE recovery-key-rotate GENERATION` 依目前世代輪替金鑰，
 首次建立傳入 `none`。桌面 PowerShell 7 可使用
-`manage-recovery-backup.ps1` 透過安全提示輸入密碼，執行匯出、核對或回復金鑰。
+`scripts/manage-recovery-backup.ps1` 透過安全提示輸入密碼，執行匯出、核對或回復金鑰。
 備份只供同一個絕對工作區路徑復原，回復前須核對公開金鑰與世代。
 應用程式設定的「復原金鑰」可操作同一套保管功能。
 已釘住復原金鑰的工作階段可從原生介面或 PowerShell 接管。流程見可信 Host 接管。
+
+復原金鑰正分階段移除（Issue #96）。目前是第 1 階段：
+
+- 啟動伺服器時不再寫入 `runs/<實例>/recovery-pin.json`，工作區有沒有金鑰都一樣。新的 run 一律使用無金鑰的控制條件：
+  同一個 Windows 帳戶，且執行檔是安裝資料夾的 GUI 或 `ihctl.exe`。Manager 重啟或更新後都能直接接手。
+- 舊版啟動、已釘住金鑰而且仍在執行的 Host 照舊驗證：同一個安裝的新 Manager 用 `Rebind` 接手；安裝改變時，
+  用 `ihctl WORKSPACE host-recover NAME RUN`（或設定頁「執行中工作階段」）以金鑰簽名的 `RecoverChallenge`／`RecoverProof` 接手。
+  正常停止再啟動後，這台伺服器就不再依賴金鑰。
+- 設定頁的「復原金鑰」分頁只在工作區已有金鑰時顯示，並說明此功能即將移除。沒有金鑰的工作區看不到這個分頁，
+  `recovery-key-*` 指令與 `scripts/manage-recovery-backup.ps1` 仍可使用，第 2 階段才移除。
+- 金鑰檔（工作區根目錄的 `recovery-key.dpapi.json`）與匯出的 `.ihrecovery` 備份檔不會被自動刪除。
+  確認沒有仍在執行、已釘住的 run（`runs/<實例>/recovery-pin.json` 所在的實例仍在執行）後，可以手動刪除；
+  刪除金鑰檔後設定頁不再顯示「復原金鑰」分頁。
+
+`tests/acceptance/verify-recovery-pin.ps1` 用測試替身（`tests/controlled-server.rs`）驗證這些行為：無金鑰工作區、有金鑰時新啟動的 run 沒有 pin，
+以及搭配 `-LegacyBinaryDirectory`（指向 1.1.0 或更早的建置）時，舊版釘住的 run 仍能由重啟後的 Manager 接管與停止。
+`-Evidence` 必須是新的資料夾。開發版建置只開啟 `InstanceHarbor Dev\workspaces\<名稱>`，所以另以 `-Workspace` 指定新的隔離工作區。
 
 工作區由明確路徑建立。掃描允許與排除名單支援絕對及相對路徑。管理資料夾、匯入與新建可以使用工作區 instances 底下或工作區以外的任意本機資料夾；工作區的內部資料夾、包含工作區的上層資料夾、磁碟根目錄與 UNC 路徑一律拒絕，登記後仍依掃描白名單決定是否納管。測試使用 IPv4 回環監聽。GUI 新建沿用全域 Java 設定，並自動核對需要的 Mojang JAR。1.0 遷移入口已移出正式 GUI；V1 伺服器改用「從 V1 移交伺服器」的 CLI 指令。
 
@@ -848,10 +1466,10 @@ Host 在啟動時依序選擇，並把結果與跳過原因寫入 `runs/<實例>
 - 世界時間不在此範圍，維持下次啟動套用。
 方向鍵、Tab 補全等無法讀回的編輯會讓該行維持「非空」直到按 Enter。
 
-**tier 1 runtime 來源**：`console-runtime.json` 固定 Microsoft ConPTY NuGet `1.25.260930003` 的 x64 檔案雜湊與簽署者，
-`native_console.rs`、`pack-windows.ps1`、`install-windows.ps1` 的雜湊由測試核對一致。
-`provision-console-runtime.ps1 -Source <資料夾或本機 .nupkg> -Destination <執行檔資料夾>` 核對 SHA-256、x64 與 Microsoft Authenticode 簽章後複製，不下載任何檔案；
-目的地已有不同內容的同名檔時拒絕覆寫。`build-product.ps1` 以 `-ConsoleRuntimeSource` 呼叫它；開發版缺少來源時只警告（改用 tier 2），`-Release` 會失敗。
+**tier 1 runtime 來源**：`packaging/console-runtime.json` 固定 Microsoft ConPTY NuGet `1.25.260930003` 的簽署者，以及 `architectures.x64` 與 `architectures.arm64` 各自的檔案雜湊、套件內路徑與 PE Machine（#66），
+`native_console.rs`（依建置架構選用其中一組）、`packaging/pack-windows.ps1`、`packaging/install-windows.ps1` 的雜湊由測試核對一致。
+`packaging/provision-console-runtime.ps1 -Source <資料夾或本機 .nupkg> -Destination <執行檔資料夾> [-Architecture x64|arm64]` 核對 SHA-256、該架構的 PE Machine 與 Microsoft Authenticode 簽章後複製，不下載任何檔案；
+目的地已有不同內容的同名檔時拒絕覆寫。`packaging/build-product.ps1` 以 `-ConsoleRuntimeSource` 呼叫它；開發版缺少來源時只警告（改用 tier 2），`-Release` 會失敗。
 
 **測試各層**：開發版 Host 讀取環境變數 `IH_CONSOLE_TIER_LIMIT=system|window|plain`，跳過較高的層（原因 `ConsoleTierLimited`）。正式版忽略此變數。
 `ihctl WORKSPACE console-plan <實例>` 回傳下次啟動預計的層、跳過原因與是否需要確認。
