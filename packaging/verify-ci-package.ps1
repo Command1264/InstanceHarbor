@@ -3,8 +3,10 @@
 # anything. CI runs it on Windows x64 and Windows ARM64; it works the same on a developer
 # computer that can build that architecture natively.
 #
-# The packages carry placeholder notices, so they are never distributions: they only prove that
-# the architecture's executables and ConPTY files reach the ZIP and the Setup. With -Install the
+# Without -NoticeDirectory the packages carry placeholder notices, so they are never
+# distributions: they only prove that the architecture's executables and ConPTY files reach the
+# ZIP and the Setup. With -NoticeDirectory (the output of packaging/prepare-windows-notices.py for
+# this architecture) they are the release packages (.github/workflows/release-packages.yml). With -Install the
 # Setup is also installed silently for the current user into a new folder and uninstalled again;
 # use it only on a disposable computer such as a CI runner or Windows Sandbox.
 [CmdletBinding()]
@@ -16,6 +18,8 @@ param(
     [Parameter(Mandatory)][string]$Compiler,
     # A new folder for the packages, the PDBs and the extracted Setup.
     [Parameter(Mandatory)][string]$Output,
+    # Real license notices for a distribution; placeholders are used when omitted.
+    [string]$NoticeDirectory,
     [switch]$Install
 )
 $ErrorActionPreference = 'Stop'
@@ -47,14 +51,21 @@ if ($version -cnotmatch '^\d+\.\d+\.\d+$') { throw "Unexpected application versi
 $triple = @{ x64 = 'x86_64-pc-windows-msvc'; arm64 = 'aarch64-pc-windows-msvc' }[$Architecture]
 $binaries = Join-Path $repository "src-tauri/target/$triple/release"
 
-# 2. Placeholder notices: the scripts require them for a stable version.
-$notices = Join-Path $outputPath 'placeholder-notices'
-New-Item -ItemType Directory -Path $notices | Out-Null
-Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination (Join-Path $notices 'LICENSE')
-Set-Content -LiteralPath (Join-Path $notices 'THIRD-PARTY-NOTICES.txt') -Value 'CI placeholder: this package is a build check and is never distributed.'
+# 2. Notices: the scripts require them for a stable version. Placeholders unless given.
 Add-Type -AssemblyName System.IO.Compression
-$empty = [IO.File]::Open((Join-Path $notices 'MPL-SOURCES.zip'), 'CreateNew')
-try { ([IO.Compression.ZipArchive]::new($empty, [IO.Compression.ZipArchiveMode]::Create)).Dispose() } finally { $empty.Dispose() }
+if ($NoticeDirectory) {
+    $notices = [IO.Path]::GetFullPath($NoticeDirectory)
+    foreach ($name in 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'MPL-SOURCES.zip') {
+        if (-not (Test-Path -LiteralPath (Join-Path $notices $name) -PathType Leaf)) { throw "The notice folder has no $name`: $notices" }
+    }
+} else {
+    $notices = Join-Path $outputPath 'placeholder-notices'
+    New-Item -ItemType Directory -Path $notices | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination (Join-Path $notices 'LICENSE')
+    Set-Content -LiteralPath (Join-Path $notices 'THIRD-PARTY-NOTICES.txt') -Value 'CI placeholder: this package is a build check and is never distributed.'
+    $empty = [IO.File]::Open((Join-Path $notices 'MPL-SOURCES.zip'), 'CreateNew')
+    try { ([IO.Compression.ZipArchive]::new($empty, [IO.Compression.ZipArchiveMode]::Create)).Dispose() } finally { $empty.Dispose() }
+}
 
 # 3. ZIP and Setup with the release file names.
 $zip = & (Join-Path $PSScriptRoot 'pack-windows.ps1') -BinaryDirectory $binaries -NoticeDirectory $notices -Version $version -Architecture $Architecture `

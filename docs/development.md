@@ -60,6 +60,26 @@ CI runner 與一般開發機有兩個差異，測試要能同時通過：
 這些檔案只是建置檢查，帶佔位授權檔，不是發行版：不上傳成 artifact，也不放到 Release。
 `-Install` 會安裝與解除安裝，只在 CI runner 或 Windows Sandbox 這類用完即丟的環境使用。
 
+### 發行安裝包（`release-packages.yml`）
+
+`.github/workflows/release-packages.yml` 在 push 到 `release/**` 分支時執行，也可從 Actions 頁面手動執行
+（`workflow_dispatch`）；PR 到 `develop` 若改到這個 workflow、`verify-ci-package.ps1` 或 `prepare-windows-notices.py`
+也會執行，先證明改動可用。它用同一個 commit 在兩種原生 runner 上各產出一組可發布的安裝包，讓 x64 與 ARM64
+的四個檔案都來自同一份原始碼。這個工作流程不跑測試：發版分支從已通過 `ci.yml` 的 `develop` 分出。
+
+每個架構各自：
+
+1. 安裝釘選的 Rust 與 `rust-docs` 元件（Rust 授權原文來自 `share/doc/rust`），確認 Python 3.11 以上。
+2. 下載 NSIS 3.13、ConPTY NuGet 套件與 Windows Terminal 1.25.2733.0 x64 ZIP，各自比對釘選的 SHA-256。
+3. 執行 `tests/verify-windows-setup-version.ps1`。
+4. `cargo fetch --locked --target <三元組>` 後以 `packaging/prepare-windows-notices.py --target <三元組>`
+   產生**正式授權檔**（ARM64 的 Cargo 依賴與 x64 不同，所以各自產生）。
+5. 執行 `packaging/verify-ci-package.ps1 -NoticeDirectory <授權檔資料夾> -Install`：建置、檢查、靜默安裝與解除安裝。
+6. 把 ZIP 與 Setup 上傳成 artifact `InstanceHarbor-windows-<架構>`（保留 30 天），檔案大小與 SHA-256 寫在執行摘要。
+
+它不打 tag、不建 Release、不簽章。維護者下載兩個 artifact，核對執行摘要的 SHA-256，再把四個檔案附到 GitHub Release。
+ARM64 安裝包仍要在 ARM64 實機上啟動伺服器驗收，runner 只做靜默安裝。
+
 ### clippy 基線
 
 `develop` 仍有既有的 clippy 警告，CI 不用 `-D warnings`，改為比較 `src-tauri/clippy-baseline.json`：

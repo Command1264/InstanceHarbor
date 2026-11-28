@@ -1,5 +1,5 @@
 # Build and test on Windows x64 and Windows ARM64 (#122), then build and check the release
-# ZIP and Setup of each architecture (#66). No secrets, no releases, no signing, no uploads. docs/development.md ("CI") explains each step and how to run it locally.
+# ZIP and Setup of each architecture (#66). No secrets, no releases, no signing, no uploads; release-packages.yml builds the distributable files. docs/development.md ("CI") explains each step and how to run it locally.
 name: CI
 
 on:

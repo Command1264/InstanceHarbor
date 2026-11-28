@@ -80,4 +80,6 @@ A distribution is `1.0.0-rc2` or a stable version such as `1.0.0`. It must conta
 
 Repeat steps 2–7 for each architecture (#66) and attach all four files to the release under their architecture names: the in-app update picks `InstanceHarbor-<version>-windows-x64(-setup.exe|.zip)` or `...-windows-arm64(...)` by exact name, so a missing or renamed file shows as unavailable for that architecture. Test an ARM64 package on an ARM64 PC: CI builds it and checks its PE machine types and a silent install on the `windows-11-arm` runner, but does not start a server.
 
+`.github/workflows/release-packages.yml` runs steps 1–6 for both architectures on native runners when a `release/**` branch is pushed, with the same pinned downloads and real notices, then installs each Setup silently and keeps the ZIP and Setup as workflow artifacts (`InstanceHarbor-windows-x64`, `InstanceHarbor-windows-arm64`). The run summary lists each file's size and SHA-256. Download the artifacts, compare those hashes, and attach the four files; step 7 on a real machine still applies.
+
 The version passed to `-Version` is the package version. Release the matching product version (Cargo, Tauri and npm metadata) separately.
