@@ -1,4 +1,4 @@
-# InstanceHarbor Windows 1.2.0
+# InstanceHarbor Windows 1.3.0
 
 新候選使用 `packaging/build-product.ps1` 建置並核對內嵌 Vite 資產；`scripts/launch-product.ps1` 只開啟本次已核對的隔離 Agent 工作區。
 
@@ -1309,7 +1309,7 @@ rc2 與開發版建立的工作區保留 `instanceharbor-v2-windows-preview-1`�
 ### 復原金鑰（已移除）
 
 復原金鑰已依 Issue #96 分兩階段移除。1.2.0（第 1 階段）起新啟動的伺服器不再綁定金鑰；
-目前版本（第 2 階段）移除了其餘部分：金鑰建立、輪替、匯出、還原、設定頁的「復原金鑰」分頁、
+1.3.0（第 2 階段）移除了其餘部分：金鑰建立、輪替、匯出、還原、設定頁的「復原金鑰」分頁、
 `ihctl WORKSPACE recovery-key-*`／`recovery-backup-*`／`host-recover` 指令、`scripts/manage-recovery-backup.ps1`，
 以及 Host 端的金鑰驗證（`Rebind`、`RecoverChallenge`、`RecoverProof`）。
 
