@@ -28,7 +28,7 @@ import { errorText, manage, nativeBridge, rawError, type InstanceMeta, type Jvm,
 import { pageHidden } from './page-visibility'
 const props=defineProps<{instance?:string;instanceState?:string;instanceRun?:string;worldCommandReady?:boolean;worldRuleWork?:string;restartStatus?:AutoRestartStatus|null;instanceMeta?:InstanceMeta;preferences:Preferences;preferencesRevision:string;preferencesLoaded:boolean;preferencesReady:boolean;connected:boolean;javaCandidates:JavaCandidate[];javaChecked:boolean;refreshJava:(origin:"manual"|"background",fresh?:boolean)=>Promise<void>;retryPreferences:()=>Promise<void>}>()
 const emit=defineEmits<{(e:"language-preview",v?:LanguagePreference):void;(e:'close'):void;(e:'preferences',snapshot:PreferencesSnapshot):void;(e:'dirty',dirty:boolean):void;(e:'saving',saving:boolean):void;(e:'mutating'):void;(e:'management-changed'):void;(e:'core',name:string):void}>()
-type Tab='appearance'|'global-java'|'java'|'restart'|'autorestart'|'terminal'|'initialization'|'world'|'core'|'updates'|'scan'|'creation'|'cache'|'test-admins'|'app-update'|'about'
+type Tab='appearance'|'global-java'|'java'|'restart'|'autorestart'|'initialization'|'world'|'core'|'updates'|'scan'|'creation'|'cache'|'test-admins'|'app-update'|'about'
 type TestAdminSnapshot={administrators:TestAdministrator[];luckperms:boolean;op:boolean;permissions:string[]|null;keptPermissions?:string[];group:string;revision:string;artifacts:LuckPermsArtifact[]}
 type ScanPaths={allowPaths:string[];excludePaths:string[]}
 type ScanSnapshot={policy:ScanPaths & {allow:string[];exclude:string[];managedFolders?:boolean};revision:string;base?:string;path?:string;rows?:ScanRow[]}
@@ -165,7 +165,6 @@ const pathSeparator=ref(props.preferences.pathSeparator ?? 'forward')
 const fastOpen=ref(props.preferences.fastOpen ?? false)
 const timeFormat=ref<TimeFormat>(props.preferences.timeFormat ?? 'local24')
 const consoleTitleTemplate=ref(props.preferences.consoleTitleTemplate ?? '{instance}')
-const instanceConsoleTitle=ref(props.preferences.consoleTitleOverrides?.[props.instance ?? ''] ?? '')
 function resetDisplayPreferences(){
   corePrefetch.value=props.preferences.corePrefetch ?? false
   fastOpen.value=props.preferences.fastOpen ?? false
@@ -173,7 +172,6 @@ function resetDisplayPreferences(){
   setSelectionOpacity(resolveSelectionOpacity(props.preferences.selectionOpacity))
   timeFormat.value=props.preferences.timeFormat??'local24'
   consoleTitleTemplate.value=props.preferences.consoleTitleTemplate??'{instance}'
-  instanceConsoleTitle.value=props.preferences.consoleTitleOverrides?.[props.instance??'']??''
 }
 const media=window.matchMedia('(prefers-color-scheme: dark)')
 const systemThemeListener=()=>{
@@ -605,10 +603,10 @@ let loadEpoch=0
 let javaReadEpoch=0
 const settingsRetry=shallowRef<{ tab:Tab; instance?:string }>()
 const retryingRead=computed(()=>settingsRetry.value?.tab===tab.value && settingsRetry.value.instance===props.instance)
-const editableTab=computed(()=>['appearance','updates','app-update','test-admins','global-java','java','initialization','world','scan','creation','restart','autorestart','terminal'].includes(tab.value))
-const preferencesTab=computed(()=>['appearance','terminal','updates'].includes(tab.value))
+const editableTab=computed(()=>['appearance','updates','app-update','test-admins','global-java','java','initialization','world','scan','creation','restart','autorestart'].includes(tab.value))
+const preferencesTab=computed(()=>['appearance','updates'].includes(tab.value))
 const globalJavaDraft=computed(()=>({mode:globalJavaMode.value,manualPath:globalJavaPath.value.trim()}))
-const draftSignature=computed(()=>JSON.stringify(tab.value==='appearance'?{theme:theme.value,selectionColor:selectionColor.value,selectionOpacity:selectionOpacity.value,invalidOpacity:selectionOpacityInvalid.value?selectionOpacityInput.value:null,language:language.value,pathSeparator:pathSeparator.value,timeFormat:timeFormat.value,consoleTitleTemplate:consoleTitleTemplate.value,fastOpen:fastOpen.value}:tab.value==='updates'?corePrefetch.value:tab.value==='app-update'?{channel:updateChannel.value,autoCheck:updateAutoCheck.value}:tab.value==='test-admins'?testAdminDraft.value:tab.value==='terminal'?instanceConsoleTitle.value:tab.value==='global-java'?globalJavaDraft.value:tab.value==='java'?{java:settings.java,port:settings.port,jvm:{...jvm},advancedJvm:advancedJvm.value}:tab.value==='restart'?timing:tab.value==='autorestart'?autoRestart:tab.value==='initialization'?initValues.value:tab.value==='world'?{files:worldValues.value,rules:worldRuleDraft.value}:tab.value==='scan'?scanPaths():tab.value==='creation'?creationParent.value.trim():null))
+const draftSignature=computed(()=>JSON.stringify(tab.value==='appearance'?{theme:theme.value,selectionColor:selectionColor.value,selectionOpacity:selectionOpacity.value,invalidOpacity:selectionOpacityInvalid.value?selectionOpacityInput.value:null,language:language.value,pathSeparator:pathSeparator.value,timeFormat:timeFormat.value,consoleTitleTemplate:consoleTitleTemplate.value,fastOpen:fastOpen.value}:tab.value==='updates'?corePrefetch.value:tab.value==='app-update'?{channel:updateChannel.value,autoCheck:updateAutoCheck.value}:tab.value==='test-admins'?testAdminDraft.value:tab.value==='global-java'?globalJavaDraft.value:tab.value==='java'?{java:settings.java,port:settings.port,jvm:{...jvm},advancedJvm:advancedJvm.value}:tab.value==='restart'?timing:tab.value==='autorestart'?autoRestart:tab.value==='initialization'?initValues.value:tab.value==='world'?{files:worldValues.value,rules:worldRuleDraft.value}:tab.value==='scan'?scanPaths():tab.value==='creation'?creationParent.value.trim():null))
 const draftDirty=computed(()=>baseline.value!=='' && draftSignature.value!==baseline.value)
 const dirty=computed(()=>draftDirty.value || (tab.value==='global-java' && javaSearchDirty.value))
 const globalJavaCanSave=computed(()=>!!savedGlobalJava.value && dirty.value &&
@@ -859,7 +857,7 @@ function useJava(){
 function reset(){
   message.value='';error.value='';saveSucceeded.value=false;saveNeedsVerification.value=false
   if(tab.value==='appearance'){language.value=props.preferences.language??'system';theme.value=props.preferences.theme;pathSeparator.value=props.preferences.pathSeparator ?? 'forward';resetDisplayPreferences()}
-  else if(tab.value==='terminal'||tab.value==='updates')resetDisplayPreferences()
+  else if(tab.value==='updates')resetDisplayPreferences()
   else if(tab.value==='app-update' && baseline.value){
     const saved=JSON.parse(baseline.value)
     updateChannel.value=saved.channel
@@ -1064,11 +1062,6 @@ async function save(confirmWorld = false, confirmScope = false){
         Object.assign(next,Object.fromEntries(changed))
       }else if(tab.value==='updates'){
         next.corePrefetch=corePrefetch.value
-      }else if(props.instance){
-        const overrides={...props.preferences.consoleTitleOverrides}
-        if(instanceConsoleTitle.value.trim())overrides[props.instance]=instanceConsoleTitle.value
-        else delete overrides[props.instance]
-        next.consoleTitleOverrides=overrides
       }
       const saved=await manage<PreferencesSnapshot>(['save-preferences',JSON.stringify(next),preferencesDraftRevision.value])
       preferencesDraftRevision.value=saved.revision
@@ -1159,10 +1152,10 @@ void load()
 <template>
   <OverlayScroll class="settings-scroll" :label="t('settings.content')"><header class="page-head"><div><h1>{{ instance ? t('settings.instanceTitle', { name: instance }) : t('nav.settings') }}</h1></div><button v-if="instance" @click="requestClose">{{ t('settings.back') }}</button></header>
     <div class="settings-layout"><nav class="settings-nav" :aria-label="t('settings.category')">
-      <template v-if="instance"><button :aria-current="tab==='java'?'page':undefined" @click="switchTab('java')">{{ t('settings.java') }}</button><button :aria-current="tab==='restart'?'page':undefined" @click="switchTab('restart')">{{ t('settings.restart') }}</button><button :aria-current="tab==='autorestart'?'page':undefined" @click="switchTab('autorestart')">{{ t('settings.autoRestart') }}</button><button :aria-current="tab==='terminal'?'page':undefined" @click="switchTab('terminal')">{{ t('settings.terminal') }}</button><button :aria-current="tab==='world'?'page':undefined" @click="switchTab('world')">{{ t('settings.world') }}</button><button :aria-current="tab==='core'?'page':undefined" @click="switchTab('core')">{{ t('settings.core') }}</button></template>
+      <template v-if="instance"><button :aria-current="tab==='java'?'page':undefined" @click="switchTab('java')">{{ t('settings.java') }}</button><button :aria-current="tab==='restart'?'page':undefined" @click="switchTab('restart')">{{ t('settings.restart') }}</button><button :aria-current="tab==='autorestart'?'page':undefined" @click="switchTab('autorestart')">{{ t('settings.autoRestart') }}</button><button :aria-current="tab==='world'?'page':undefined" @click="switchTab('world')">{{ t('settings.world') }}</button><button :aria-current="tab==='core'?'page':undefined" @click="switchTab('core')">{{ t('settings.core') }}</button></template>
       <template v-else><button :aria-current="tab==='appearance'?'page':undefined" @click="switchTab('appearance')">{{ t('appearance.title') }}</button><button :aria-current="tab==='global-java'?'page':undefined" @click="switchTab('global-java')">{{ t('management.globalJava') }}</button><button :aria-current="tab==='updates'?'page':undefined" @click="switchTab('updates')">{{ t('settings.coreUpdates') }}</button><button :aria-current="tab==='test-admins'?'page':undefined" @click="switchTab('test-admins')">{{ t('settingsPage.testAdmins') }}</button><button :aria-current="tab==='initialization'?'page':undefined" @click="switchTab('initialization')">{{ t('settings.initialization') }}</button><button :aria-current="tab==='scan'?'page':undefined" @click="switchTab('scan')">{{ t('settings.scan') }}</button><button :aria-current="tab==='creation'?'page':undefined" @click="switchTab('creation')">{{ t('settingsPage.creationTab') }}</button><button :aria-current="tab==='cache'?'page':undefined" @click="switchTab('cache')">{{ t('components.cache.heading') }}</button><button :aria-current="tab==='app-update'?'page':undefined" @click="switchTab('app-update')">{{ t('components.update.heading') }}</button><button :aria-current="tab==='about'?'page':undefined" @click="switchTab('about')">{{ t('components.about.heading') }}</button></template>
       </nav><section class="sheet" :aria-busy="saving">
-      <OperationButton v-if="preferencesTab && tab!=='terminal' && connected && (preferencesConflict || !preferencesReady || error)"
+      <OperationButton v-if="preferencesTab && connected && (preferencesConflict || !preferencesReady || error)"
         :label="t('action.retryRead')" :busy-label="t('activity.loading')" :busy="retryingRead" @click="retrySettings()" />
       <fieldset class="settings-fields" :disabled="saving || (!connected && tab!=='about') || (preferencesTab && !preferencesLoaded)">
       <template v-if="tab==='appearance'"><h2>{{ t('appearance.title') }}</h2><p v-if="!connected || !preferencesReady" class="form-error" role="alert">{{ t('settingsPage.appearanceUnverified') }}</p><div v-if="preferencesLoaded" class="field"><label for="app-theme">{{ t('appearance.theme') }}</label><div class="editor"><select id="app-theme" v-model="theme" name="theme"><option value="system">{{ t('appearance.systemTheme') }}</option><option value="light">{{ t('appearance.light') }}</option><option value="dark">{{ t('appearance.dark') }}</option></select></div></div>
@@ -1410,18 +1403,6 @@ void load()
             </div>
           </template>
           <p v-if="!autoRestartPayload && dirty" class="form-error" role="status">{{ t('settings.restartInvalid') }}</p>
-        </fieldset>
-      </template>
-      <template v-else-if="tab==='terminal'">
-        <h2>{{ t('settings.terminal') }}</h2>
-        <p v-if="!preferencesReady && connected && !error" class="form-error" role="alert">{{ t('settingsPage.consoleUnverified') }}</p>
-        <OperationButton v-if="connected && (!preferencesReady || preferencesConflict || error)" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
-          :busy="retryingRead" @click="retrySettings" />
-        <fieldset class="settings-fields" :disabled="!preferencesReady">
-          <DisplayPreferencesFields v-if="preferencesLoaded" v-model:time-format="timeFormat"
-          v-model:console-title-template="instanceConsoleTitle" :show-time="false"
-          :inherited-title="preferences.consoleTitleTemplate ?? '{instance}'"
-          :title-values="{ instance: instance ?? '' }" />
         </fieldset>
       </template>
       <template v-else-if="tab==='scan'">

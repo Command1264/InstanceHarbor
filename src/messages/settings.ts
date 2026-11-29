@@ -59,7 +59,6 @@ export const settingsMessages = {
   'settingsPage.autoRestartNotice': ['儲存後會在伺服器停止並核對成功時套用。', 'After you save, changes apply when the server has stopped and the stop is verified.'],
   'settingsPage.restartOnCrash': ['崩潰後重啟', 'Restart after a crash'],
   'settingsPage.restartOnExit': ['沒有停止要求而正常退出時重啟', 'Restart after a normal exit without a stop request'],
-  'settingsPage.consoleUnverified': ['目前無法核對已儲存的後台設定。', 'Could not verify the saved console settings.'],
   'settingsPage.creationTab': ['建立實例', 'Creating instances'],
   'settingsPage.creationParent': ['新伺服器的預設位置', 'Default location for new servers'],
   'settingsPage.creationParentDefault': ['工作區的 instances（預設）', 'The workspace instances folder (default)'],
