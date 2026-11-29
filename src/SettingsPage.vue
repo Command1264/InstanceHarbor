@@ -233,6 +233,12 @@ function showInstanceSettings(result: InstanceSettings) {
   showAutoRestart(pending?.values.autoRestart ?? result.autoRestart)
 }
 function integerIn(value:number,min:number,max:number){return Number.isInteger(value) && value>=min && value<=max}
+// Appearance, restart and auto-restart keep rarely changed values in a collapsed Advanced section (#98).
+const settingsAdvancedOpen=ref(false)
+const advancedInUse=computed(()=>tab.value==='appearance'?pathSeparator.value!=='forward'
+  :tab.value==='restart'?!!timing.restartDelayMs:tab.value==='autorestart'?autoRestart.advanced:false)
+watch([tab,()=>props.instance],()=>{settingsAdvancedOpen.value=advancedInUse.value})
+watch(advancedInUse,value=>{if(value)settingsAdvancedOpen.value=true})
 const autoRestartPayload=computed<AutoRestart|undefined>(()=>{
   const {onCrash,onUnexpectedExit,delaySeconds,maxAttempts,advanced,delays,windowSeconds,stableSeconds}=autoRestart
   if(!integerIn(delaySeconds,2,600) || !integerIn(maxAttempts,1,advanced?10:5))return
@@ -1228,8 +1234,13 @@ void load()
             </div>
           </div>
         </div>
-        <div v-if="preferencesLoaded" class="field"><label for="path-separator">{{ t('appearance.pathSeparator') }}</label><div class="editor"><select id="path-separator" v-model="pathSeparator" name="path-separator"><option value="forward">{{ t('appearance.forwardSlash') }}</option><option value="native">{{ t('appearance.backslash') }}</option></select></div></div><LanguageSetting v-if="preferencesLoaded" v-model="language" /><DisplayPreferencesFields v-if="preferencesLoaded" v-model:time-format="timeFormat" v-model:console-title-template="consoleTitleTemplate" />
-        <div v-if="preferencesLoaded" class="field"><span>{{ t('appearance.fastOpen') }}</span><div class="editor"><label class="check"><input v-model="fastOpen" type="checkbox" name="fast-open" aria-describedby="fast-open-hint"> {{ t('appearance.fastOpenToggle') }}</label><small id="fast-open-hint" class="hint">{{ t('appearance.fastOpenHint') }}</small></div></div></template>
+        <LanguageSetting v-if="preferencesLoaded" v-model="language" /><DisplayPreferencesFields v-if="preferencesLoaded" v-model:time-format="timeFormat" v-model:console-title-template="consoleTitleTemplate" />
+        <div v-if="preferencesLoaded" class="field"><span>{{ t('appearance.fastOpen') }}</span><div class="editor"><label class="check"><input v-model="fastOpen" type="checkbox" name="fast-open" aria-describedby="fast-open-hint"> {{ t('appearance.fastOpenToggle') }}</label><small id="fast-open-hint" class="hint">{{ t('appearance.fastOpenHint') }}</small></div></div>
+        <details v-if="preferencesLoaded" class="settings-advanced" :open="settingsAdvancedOpen"
+          @toggle="settingsAdvancedOpen = ($event.currentTarget as HTMLDetailsElement).open">
+          <summary>{{ t('settingsPage.advanced') }}</summary>
+          <div class="field"><label for="path-separator">{{ t('appearance.pathSeparator') }}</label><div class="editor"><select id="path-separator" v-model="pathSeparator" name="path-separator"><option value="forward">{{ t('appearance.forwardSlash') }}</option><option value="native">{{ t('appearance.backslash') }}</option></select></div></div>
+        </details></template>
       <template v-else-if="tab==='java'">
         <h2>{{ t('settings.java') }}</h2>
         <p v-if="instanceState!=='Stopped'" class="notice">{{ t('settingsPage.pendingApplyNotice') }}</p>
@@ -1387,7 +1398,11 @@ void load()
         <p v-if="instancePending" class="hint" role="status">{{ instancePending.state === 'Conflict' ? t('settingsPage.pendingConflict') : t('settingsPage.pendingKept') }}</p>
         <div class="field"><label for="stop-seconds">{{ t('settingsPage.stopTimeout') }}</label><input id="stop-seconds" name="stop-seconds" v-model.number="timing.stopSeconds" type="number" min="5" max="300" placeholder="45" autocomplete="off" :disabled="!baseline" @wheel="wheelToScroll"></div>
         <div class="field"><label for="ready-seconds">{{ t('settingsPage.readyTimeout') }}</label><input id="ready-seconds" name="ready-seconds" v-model.number="timing.readySeconds" type="number" min="10" max="600" placeholder="150" autocomplete="off" :disabled="!baseline" @wheel="wheelToScroll"></div>
-        <div class="field"><label for="restart-delay">{{ t('settingsPage.restartBuffer') }}</label><input id="restart-delay" name="restart-delay" v-model.number="timing.restartDelayMs" type="number" min="0" max="5000" placeholder="0" autocomplete="off" :disabled="!baseline" @wheel="wheelToScroll"></div>
+        <details class="settings-advanced" :open="settingsAdvancedOpen"
+          @toggle="settingsAdvancedOpen = ($event.currentTarget as HTMLDetailsElement).open">
+          <summary>{{ t('settingsPage.advanced') }}</summary>
+          <div class="field"><label for="restart-delay">{{ t('settingsPage.restartBuffer') }}</label><input id="restart-delay" name="restart-delay" v-model.number="timing.restartDelayMs" type="number" min="0" max="5000" placeholder="0" autocomplete="off" :disabled="!baseline" @wheel="wheelToScroll"></div>
+        </details>
       </template>
       <template v-else-if="tab==='autorestart'">
         <h2>{{ t('settings.autoRestart') }}</h2>
@@ -1401,7 +1416,6 @@ void load()
         <fieldset :disabled="!baseline" class="settings-fields">
           <label class="choice"><input v-model="autoRestart.onCrash" name="restart-crash" type="checkbox">{{ t('settingsPage.restartOnCrash') }}</label>
           <label class="choice"><input v-model="autoRestart.onUnexpectedExit" name="restart-exit" type="checkbox">{{ t('settingsPage.restartOnExit') }}</label>
-          <label class="choice"><input v-model="autoRestart.advanced" name="restart-advanced" type="checkbox">{{ t('settings.restartAdvanced') }}</label>
           <div class="field">
             <label for="auto-limit">{{ t('settings.restartLimit') }}</label>
             <input id="auto-limit" v-model.number="autoRestart.maxAttempts" name="auto-limit" type="number"
@@ -1412,7 +1426,11 @@ void load()
             <input id="auto-delay" v-model.number="autoRestart.delaySeconds" name="auto-delay" type="number"
               min="2" max="600" autocomplete="off" @wheel="wheelToScroll">
           </div>
-          <template v-if="autoRestart.advanced">
+          <details class="settings-advanced" :open="settingsAdvancedOpen"
+            @toggle="settingsAdvancedOpen = ($event.currentTarget as HTMLDetailsElement).open">
+            <summary>{{ t('settingsPage.advanced') }}</summary>
+            <label class="choice"><input v-model="autoRestart.advanced" name="restart-advanced" type="checkbox">{{ t('settings.restartAdvanced') }}</label>
+            <template v-if="autoRestart.advanced">
             <div class="field">
               <label for="auto-delays">{{ t('settings.restartSchedule') }}</label>
               <div class="editor">
@@ -1431,7 +1449,8 @@ void load()
               <input id="auto-stable" v-model.number="autoRestart.stableSeconds" name="auto-stable" type="number"
                 min="60" max="3600" autocomplete="off" @wheel="wheelToScroll">
             </div>
-          </template>
+            </template>
+          </details>
           <p v-if="!autoRestartPayload && dirty" class="form-error" role="status">{{ t('settings.restartInvalid') }}</p>
         </fieldset>
       </template>
@@ -1643,20 +1662,20 @@ void load()
 .jvm-editor :is(.editor, input, select, textarea) {
   min-width: 0;
 }
-.jvm-advanced {
+.jvm-advanced, .settings-advanced {
   margin-block: .875rem;
 }
-.jvm-advanced > summary {
+:is(.jvm-advanced, .settings-advanced) > summary {
   min-height: 2.125rem;
   padding: .5rem .75rem;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--raised);
 }
-.jvm-advanced[open] > summary {
+:is(.jvm-advanced, .settings-advanced)[open] > summary {
   margin-bottom: 0;
 }
-.jvm-advanced .field {
+.jvm-advanced .field, .settings-advanced .field:last-child {
   border-bottom: 0;
   padding-bottom: 0;
 }

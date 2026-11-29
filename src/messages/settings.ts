@@ -39,6 +39,7 @@ export const settingsMessages = {
   'settingsPage.gc': ['垃圾回收器', 'Garbage collector'],
   'settingsPage.gcAuto': ['由 Java 選擇', 'Chosen by Java'],
   'settingsPage.jvmAdvanced': ['進階 JVM 旗標', 'Advanced JVM flags'],
+  'settingsPage.advanced': ['進階', 'Advanced'],
   'settingsPage.jvmFlags': ['JVM 旗標', 'JVM flags'],
   'settingsPage.jvmFlagsHelp': ['每行一個旗標，可用 ActiveProcessorCount、ParallelGCThreads、ConcGCThreads、MaxGCPauseMillis、InitiatingHeapOccupancyPercent、G1ReservePercent。例如 -XX:MaxGCPauseMillis=100。', 'Enter one flag per line. Available flags: ActiveProcessorCount, ParallelGCThreads, ConcGCThreads, MaxGCPauseMillis, InitiatingHeapOccupancyPercent, G1ReservePercent. For example, -XX:MaxGCPauseMillis=100.'],
   'settingsPage.initProfile': ['核心與 Minecraft 版本', 'Core and Minecraft version'],
