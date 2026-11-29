@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The update result rows shared by "App updates" and "About" (#65).
+// The update result rows of "About and updates" (#65, #98).
 import { computed, onMounted, ref } from 'vue'
 import { formatDisplayTime, useAppLanguage, type TimeFormat } from '../i18n'
 import { nativeBridge } from '../manager'

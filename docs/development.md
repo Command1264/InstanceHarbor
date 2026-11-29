@@ -854,7 +854,7 @@ API 不提供檔案大小，下載時只顯示已下載的大小。
 來源檢查依核心及版本分組。開發或部署時可用程序環境
 `INSTANCEHARBOR_PAPERMC_CONTACT_URL` 指定另一個有效的 HTTPS 聯絡網址。
 Spigot 1.8.8 的原生提交距離和同版本發布資訊各自核對。原生版本顯示落後只提供診斷資訊，Spigot 更新仍需使用已核對的本機 JAR。
-在「應用程式設定 → 更新」可開啟「預先下載核心更新」，預設關閉。開啟後，常駐 Manager
+在「應用程式設定 → 伺服器核心」可開啟「預先下載 Minecraft 伺服器核心更新」，預設關閉；這只下載伺服器核心 JAR，不會更新 InstanceHarbor 本身。開啟後，常駐 Manager
 會核對同版本線的 Paper、Velocity 與 Purpur 更新，並在工作區依 SHA-256（Purpur 下載前依官方 MD5）共用候選。準備期間各實例可繼續運行。
 確認更新且符合原有的停止條件後，管理端核對本機候選，再為各台分別備份及替換。
 最後一台已更新或移除管理，且目前無安裝使用該檔案時，Manager 會回收候選。關閉設定會停止背景下載，
@@ -1100,7 +1100,7 @@ Setup 預設安裝在 `%LOCALAPPDATA%/Programs/InstanceHarbor`（所有使用者
 | 工作列右鍵清單（Jump List）的程式名稱 | 安裝捷徑的名稱 | `InstanceHarbor Dev — <工作區名稱>`。主視窗以 `SHGetPropertyStoreForWindow` 設定 `System.AppUserModel.RelaunchDisplayNameResource` 與 `RelaunchCommand`，只存在視窗上，不寫登錄也不建捷徑；從清單點名稱重新開啟時沒有 `IH_WORKSPACE`，會提示改用啟動腳本 |
 | 主視窗、工作列、系統匣提示、訊息框 | `InstanceHarbor` | `InstanceHarbor Dev — <工作區名稱>` |
 | 伺服器後台視窗 | 原標題 | 原標題後加上 `[InstanceHarbor Dev — <工作區名稱>]` |
-| 側欄名稱、「關於」 | `InstanceHarbor` | 側欄第一行 `InstanceHarbor Dev`，第二行工作區名稱；「關於」另列「開發工作區」與 Git commit |
+| 側欄名稱、「關於與更新」 | `InstanceHarbor` | 側欄第一行 `InstanceHarbor Dev`，第二行工作區名稱；「關於與更新」另列「開發工作區」與 Git commit |
 | GUI 診斷紀錄 | `InstanceHarbor\logs` | `InstanceHarbor Dev\logs\<工作區名稱>`，同時開著的 GUI 不會互搶寫入鎖與 16 MiB 容量上限 |
 | 應用程式圖示（執行檔、工作列、Alt+Tab、標題列、系統匣、側欄） | 藍色 | 紅色，形狀相同 |
 
@@ -1201,14 +1201,14 @@ python packaging/generate-development-icons.py --comparison $env:TEMP/icon-compa
 - 手動設定 `IH_BUILD_COMMIT` 時，值必須是七位小寫十六進位（可加 `-dirty`）或 `unknown`，否則 Rust 建置失敗。
 
 `ihctl --version` 輸出 `InstanceHarbor CLI 1.0.0 (33dfd35)`，開發版為 `InstanceHarbor Dev CLI 1.0.0 (33dfd35)`。
-「應用程式設定」→「關於」顯示版本、Git commit（開發版另顯示開發工作區）、作者、GitHub 儲存庫與回報問題的按鈕，以及授權條款與第三方授權通知的按鈕。這一頁沒有可儲存的設定，所以不顯示「儲存設定」與「還原變更」。
+「應用程式設定」→「關於與更新」（最後一個分頁）由上而下顯示版本、Git commit、開發工作區（只有開發版）、最新版本與其按鈕、上次檢查、作者、GitHub 儲存庫與回報問題的按鈕、授權條款與第三方授權通知的按鈕，最下方是「更新設定」（更新通道、啟動時自動檢查更新）。「儲存設定」與「還原變更」只處理「更新設定」的兩項，其他資訊不會讓頁面變成未儲存。
 GitHub 按鈕用預設瀏覽器開啟固定的 `https://github.com/Command1264/InstanceHarbor` 與其 `/issues`，頁面只傳送連結名稱，不傳送網址。
 授權按鈕用記事本開啟執行檔旁的 `LICENSE` 與 `THIRD-PARTY-NOTICES.txt`。開發版與本機建置沒有這兩個檔案，按鈕會停用。
 GUI 診斷紀錄的 `gui-start` 事件也記錄 `commit`。
 
 ### 應用程式更新
 
-「應用程式設定 → 更新」檢查 GitHub Releases 是否有比目前更新的 InstanceHarbor（#65），由使用者決定是否下載與安裝。
+「應用程式設定 → 關於與更新」檢查 GitHub Releases 是否有比目前更新的 InstanceHarbor（#65），由使用者決定是否下載與安裝。
 不會自動下載或安裝。
 
 - **更新通道**：「正式版」（預設）只看正式版；「預發行版（包含正式版）」也看預發行版。版號支援預發行字尾，
@@ -1222,9 +1222,9 @@ GUI 診斷紀錄的 `gui-start` 事件也記錄 `commit`。
 - **自動檢查**：預設開啟，GUI 啟動時檢查，24 小時內最多一次（以上次開始檢查的時間計算；系統時間被調回時視為到期）。
   可在設定頁關閉，關閉後「立即檢查」仍可用。Manager 與 Host 不檢查。自動檢查安靜執行，不顯示進度。
 - **失敗**：沒有網路、逾時、GitHub 限制次數（403／429）或回應無法讀取時不跳出視窗，也不阻擋其他操作；
-  只在「更新」與「關於」的「上次檢查」下顯示失敗原因。上次成功的結果保留；檢查失敗時不會顯示「已是最新版本」。
-- **通知**：「更新」與「關於」顯示「有新版本 X」（預發行版為「有新的預發行版 X」）和「開啟發行頁面」按鈕；
-  側欄的產品名稱下方顯示「新版本 X」，按下後開啟「更新」分頁，不擋任何操作。
+  只在「關於與更新」的「上次檢查」下顯示失敗原因。上次成功的結果保留；檢查失敗時不會顯示「已是最新版本」。
+- **通知**：「關於與更新」顯示「有新版本 X」（預發行版為「有新的預發行版 X」）和「開啟發行頁面」按鈕；
+  側欄的產品名稱下方顯示「新版本 X」，按下後開啟「關於與更新」分頁，不擋任何操作。
   「開啟發行頁面」只把 tag 傳給 `open_update_release`，由後端核對版號格式後組成
   `https://github.com/Command1264/InstanceHarbor/releases/tag/<tag>`，頁面不傳送網址。
 - **選擇檔案**：依「平台 × 架構 × 安裝方式」選 Release asset。平台與架構有 `windows-x64` 與 `windows-arm64`
