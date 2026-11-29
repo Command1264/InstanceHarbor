@@ -154,7 +154,7 @@ const baseMessages = {
   'appearance.selectionColor': ['清單選取色', 'List selection color'],
   'appearance.selectionOpacity': ['清單選取底色不透明度', 'List selection opacity'],
   'appearance.selectionOpacityValue': ['不透明度百分比', 'Opacity percentage'],
-  'settings.coreUpdates': ['核心更新', 'Core updates'],
+  'settings.updates': ['更新', 'Updates'],
   'settings.corePrefetch': ['預先下載核心更新', 'Download core updates in advance'],
   'settings.corePrefetchUnavailable': ['目前無法核對已儲存的核心更新設定。', 'Could not verify the saved core update settings.'],
   'core.source.prepared': ['已下載並核對', 'Downloaded and verified'],

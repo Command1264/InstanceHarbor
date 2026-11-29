@@ -28,7 +28,7 @@ import { errorText, manage, nativeBridge, rawError, type InstanceMeta, type Jvm,
 import { pageHidden } from './page-visibility'
 const props=defineProps<{instance?:string;instanceState?:string;instanceRun?:string;worldCommandReady?:boolean;worldRuleWork?:string;restartStatus?:AutoRestartStatus|null;instanceMeta?:InstanceMeta;preferences:Preferences;preferencesRevision:string;preferencesLoaded:boolean;preferencesReady:boolean;connected:boolean;javaCandidates:JavaCandidate[];javaChecked:boolean;refreshJava:(origin:"manual"|"background",fresh?:boolean)=>Promise<void>;retryPreferences:()=>Promise<void>}>()
 const emit=defineEmits<{(e:"language-preview",v?:LanguagePreference):void;(e:'close'):void;(e:'preferences',snapshot:PreferencesSnapshot):void;(e:'dirty',dirty:boolean):void;(e:'saving',saving:boolean):void;(e:'mutating'):void;(e:'management-changed'):void;(e:'core',name:string):void}>()
-type Tab='appearance'|'global-java'|'java'|'restart'|'autorestart'|'initialization'|'world'|'core'|'updates'|'scan'|'creation'|'cache'|'test-admins'|'app-update'|'about'
+type Tab='appearance'|'global-java'|'java'|'restart'|'autorestart'|'initialization'|'world'|'core'|'scan'|'creation'|'cache'|'test-admins'|'app-update'|'about'
 type TestAdminSnapshot={administrators:TestAdministrator[];luckperms:boolean;op:boolean;permissions:string[]|null;keptPermissions?:string[];group:string;revision:string;artifacts:LuckPermsArtifact[]}
 type ScanPaths={allowPaths:string[];excludePaths:string[]}
 type ScanSnapshot={policy:ScanPaths & {allow:string[];exclude:string[];managedFolders?:boolean};revision:string;base?:string;path?:string;rows?:ScanRow[]}
@@ -603,12 +603,15 @@ let loadEpoch=0
 let javaReadEpoch=0
 const settingsRetry=shallowRef<{ tab:Tab; instance?:string }>()
 const retryingRead=computed(()=>settingsRetry.value?.tab===tab.value && settingsRetry.value.instance===props.instance)
-const editableTab=computed(()=>['appearance','updates','app-update','test-admins','global-java','java','initialization','world','scan','creation','restart','autorestart'].includes(tab.value))
-const preferencesTab=computed(()=>['appearance','updates'].includes(tab.value))
+const editableTab=computed(()=>['appearance','app-update','test-admins','global-java','java','initialization','world','scan','creation','restart','autorestart'].includes(tab.value))
+const preferencesTab=computed(()=>tab.value==='appearance')
+// The Updates tab saves the app update settings and the core prefetch preference (#98).
+const preferencesOnTab=computed(()=>preferencesTab.value || tab.value==='app-update')
 const globalJavaDraft=computed(()=>({mode:globalJavaMode.value,manualPath:globalJavaPath.value.trim()}))
-const draftSignature=computed(()=>JSON.stringify(tab.value==='appearance'?{theme:theme.value,selectionColor:selectionColor.value,selectionOpacity:selectionOpacity.value,invalidOpacity:selectionOpacityInvalid.value?selectionOpacityInput.value:null,language:language.value,pathSeparator:pathSeparator.value,timeFormat:timeFormat.value,consoleTitleTemplate:consoleTitleTemplate.value,fastOpen:fastOpen.value}:tab.value==='updates'?corePrefetch.value:tab.value==='app-update'?{channel:updateChannel.value,autoCheck:updateAutoCheck.value}:tab.value==='test-admins'?testAdminDraft.value:tab.value==='global-java'?globalJavaDraft.value:tab.value==='java'?{java:settings.java,port:settings.port,jvm:{...jvm},advancedJvm:advancedJvm.value}:tab.value==='restart'?timing:tab.value==='autorestart'?autoRestart:tab.value==='initialization'?initValues.value:tab.value==='world'?{files:worldValues.value,rules:worldRuleDraft.value}:tab.value==='scan'?scanPaths():tab.value==='creation'?creationParent.value.trim():null))
+const draftSignature=computed(()=>JSON.stringify(tab.value==='appearance'?{theme:theme.value,selectionColor:selectionColor.value,selectionOpacity:selectionOpacity.value,invalidOpacity:selectionOpacityInvalid.value?selectionOpacityInput.value:null,language:language.value,pathSeparator:pathSeparator.value,timeFormat:timeFormat.value,consoleTitleTemplate:consoleTitleTemplate.value,fastOpen:fastOpen.value}:tab.value==='app-update'?{channel:updateChannel.value,autoCheck:updateAutoCheck.value,corePrefetch:corePrefetch.value}:tab.value==='test-admins'?testAdminDraft.value:tab.value==='global-java'?globalJavaDraft.value:tab.value==='java'?{java:settings.java,port:settings.port,jvm:{...jvm},advancedJvm:advancedJvm.value}:tab.value==='restart'?timing:tab.value==='autorestart'?autoRestart:tab.value==='initialization'?initValues.value:tab.value==='world'?{files:worldValues.value,rules:worldRuleDraft.value}:tab.value==='scan'?scanPaths():tab.value==='creation'?creationParent.value.trim():null))
 const draftDirty=computed(()=>baseline.value!=='' && draftSignature.value!==baseline.value)
 const dirty=computed(()=>draftDirty.value || (tab.value==='global-java' && javaSearchDirty.value))
+const corePrefetchDirty=computed(()=>tab.value==='app-update' && !!baseline.value && JSON.parse(baseline.value).corePrefetch!==corePrefetch.value)
 const globalJavaCanSave=computed(()=>!!savedGlobalJava.value && dirty.value &&
   !javaPathPickerBusy.value && (!javaSearchDirty.value || javaSearchScope.value?.canSave))
 const javaCanSave = computed(() => javaFieldsReady.value && typeof settings.port === 'number' &&
@@ -617,6 +620,11 @@ watch(dirty,value=>{emit('dirty',value);if(value){saveSucceeded.value=false;if(m
 function worldFieldLabel(key:string){const row=world.value?.rows.find(candidate=>candidate.key===key);return row?policyLabel(row):key}
 const saveFailedMessage=computed(()=>!!message.value && message.value===failureText.value)
 function markSaved(){baseline.value=draftSignature.value}
+function showCorePrefetch(){
+  preferencesDraftRevision.value=props.preferencesRevision
+  corePrefetch.value=props.preferences.corePrefetch ?? false
+  preferencesConflict.value=false
+}
 function showUpdateSettings(status:AppUpdateStatus){
   showUpdateStatus(status)
   updateChannel.value=status.channel
@@ -676,6 +684,13 @@ watch(theme,value=>{
 })
 watch(()=>props.connected,ready=>{if(ready&&!dirty.value&&!saving.value)void load()})
 watch(()=>props.preferencesRevision,revision=>{
+  if(tab.value==='app-update'){
+    if(dirty.value || saving.value || retryingRead.value)return
+    preferencesDraftRevision.value=revision
+    // Until the app update settings load, their read sets the baseline with the current preference.
+    if(updateLoaded.value){showCorePrefetch();markSaved()}
+    return
+  }
   if(!preferencesTab.value || dirty.value || saving.value || retryingRead.value)return
   preferencesDraftRevision.value=revision
   resetDisplayPreferences()
@@ -697,7 +712,14 @@ async function retrySettings(){
       preferencesDraftRevision.value=props.preferencesRevision
       preferencesConflict.value=false
       if(!dirty.value){resetDisplayPreferences();markSaved()}
-    }else if(!await readSettings('manual'))return
+    }else{
+      if(tab.value==='app-update' && (preferencesConflict.value || !props.preferencesReady)){
+        await props.retryPreferences()
+        await nextTick()
+        if(!current() || !props.connected)return
+      }
+      if(!await readSettings('manual'))return
+    }
     if(current() && error.value===previousError)error.value=''
   }catch(failure){
     if(current())error.value=t('settingsPage.readFailed',{reason:errorText(failure)})
@@ -727,6 +749,7 @@ async function readSettings(origin:'manual'|'background'='background', profileCh
       const result=await manage<AppUpdateStatus>(['app-update-status'],origin)
       if(!current())return
       showUpdateSettings(result)
+      showCorePrefetch()
       markSaved()
       return true
     }
@@ -857,11 +880,11 @@ function useJava(){
 function reset(){
   message.value='';error.value='';saveSucceeded.value=false;saveNeedsVerification.value=false
   if(tab.value==='appearance'){language.value=props.preferences.language??'system';theme.value=props.preferences.theme;pathSeparator.value=props.preferences.pathSeparator ?? 'forward';resetDisplayPreferences()}
-  else if(tab.value==='updates')resetDisplayPreferences()
   else if(tab.value==='app-update' && baseline.value){
     const saved=JSON.parse(baseline.value)
     updateChannel.value=saved.channel
     updateAutoCheck.value=saved.autoCheck
+    corePrefetch.value=saved.corePrefetch
   }
   else if(tab.value==='java' && savedJavaDraft.value){
     const saved=savedJavaDraft.value
@@ -1016,6 +1039,7 @@ async function saveWorld(confirmWorld: boolean) {
 async function save(confirmWorld = false, confirmScope = false){
   if(tab.value==='appearance' && selectionOpacityInvalid.value)return
   if(saving.value || !props.connected || !editableTab.value || (preferencesTab.value&&(!props.preferencesReady||preferencesConflict.value)))return
+  if(corePrefetchDirty.value && (!props.preferencesReady || preferencesConflict.value))return
   if(tab.value==='java' && !javaCanSave.value)return
   if(tab.value==='world'){await saveWorld(confirmWorld);return}
   if(tab.value==='global-java' && !globalJavaCanSave.value)return
@@ -1060,8 +1084,6 @@ async function save(confirmWorld = false, confirmScope = false){
           pathSeparator:pathSeparator.value,timeFormat:timeFormat.value,consoleTitleTemplate:consoleTitleTemplate.value,fastOpen:fastOpen.value}
         const changed=Object.entries(fields).filter(([key,value])=>before[key]!==value)
         Object.assign(next,Object.fromEntries(changed))
-      }else if(tab.value==='updates'){
-        next.corePrefetch=corePrefetch.value
       }
       const saved=await manage<PreferencesSnapshot>(['save-preferences',JSON.stringify(next),preferencesDraftRevision.value])
       preferencesDraftRevision.value=saved.revision
@@ -1116,7 +1138,15 @@ async function save(confirmWorld = false, confirmScope = false){
       })]))
     }
     else if(tab.value==='app-update'){
-      showUpdateSettings(await saveUpdateSettings(updateChannel.value,updateAutoCheck.value))
+      const before=JSON.parse(baseline.value)
+      if(corePrefetchDirty.value){
+        const saved=await manage<PreferencesSnapshot>(['save-preferences',JSON.stringify({...props.preferences,corePrefetch:corePrefetch.value}),preferencesDraftRevision.value])
+        preferencesDraftRevision.value=saved.revision
+        emit('preferences',saved)
+      }
+      if(updateChannel.value!==before.channel || updateAutoCheck.value!==before.autoCheck){
+        showUpdateSettings(await saveUpdateSettings(updateChannel.value,updateAutoCheck.value))
+      }
     }
     else if(tab.value==='test-admins' && testAdmins.value){
       showTestAdmins(await manage<TestAdminSnapshot>(['save-test-admin-settings',JSON.stringify({...testAdminDraft.value,revision:testAdmins.value.revision})]))
@@ -1129,7 +1159,7 @@ async function save(confirmWorld = false, confirmScope = false){
     }
     markSaved();message.value=queued?t('settingsPage.savedQueued'):(savedText.value=t('settings.saved'));saveSucceeded.value=true
   }catch(e){
-    if (preferencesTab.value && rawError(e).includes('PreferencesSettingsConflict')) preferencesConflict.value=true
+    if (preferencesOnTab.value && rawError(e).includes('PreferencesSettingsConflict')) preferencesConflict.value=true
     if (tab.value === 'java' && /InvalidJvmOption|JvmProbeFailed/.test(rawError(e))) advancedJvmOpen.value = true
     if (tab.value === 'scan'){
       scopeConfirmDialog.value?.close()
@@ -1153,9 +1183,9 @@ void load()
   <OverlayScroll class="settings-scroll" :label="t('settings.content')"><header class="page-head"><div><h1>{{ instance ? t('settings.instanceTitle', { name: instance }) : t('nav.settings') }}</h1></div><button v-if="instance" @click="requestClose">{{ t('settings.back') }}</button></header>
     <div class="settings-layout"><nav class="settings-nav" :aria-label="t('settings.category')">
       <template v-if="instance"><button :aria-current="tab==='java'?'page':undefined" @click="switchTab('java')">{{ t('settings.java') }}</button><button :aria-current="tab==='restart'?'page':undefined" @click="switchTab('restart')">{{ t('settings.restart') }}</button><button :aria-current="tab==='autorestart'?'page':undefined" @click="switchTab('autorestart')">{{ t('settings.autoRestart') }}</button><button :aria-current="tab==='world'?'page':undefined" @click="switchTab('world')">{{ t('settings.world') }}</button><button :aria-current="tab==='core'?'page':undefined" @click="switchTab('core')">{{ t('settings.core') }}</button></template>
-      <template v-else><button :aria-current="tab==='appearance'?'page':undefined" @click="switchTab('appearance')">{{ t('appearance.title') }}</button><button :aria-current="tab==='global-java'?'page':undefined" @click="switchTab('global-java')">{{ t('management.globalJava') }}</button><button :aria-current="tab==='updates'?'page':undefined" @click="switchTab('updates')">{{ t('settings.coreUpdates') }}</button><button :aria-current="tab==='test-admins'?'page':undefined" @click="switchTab('test-admins')">{{ t('settingsPage.testAdmins') }}</button><button :aria-current="tab==='initialization'?'page':undefined" @click="switchTab('initialization')">{{ t('settings.initialization') }}</button><button :aria-current="tab==='scan'?'page':undefined" @click="switchTab('scan')">{{ t('settings.scan') }}</button><button :aria-current="tab==='creation'?'page':undefined" @click="switchTab('creation')">{{ t('settingsPage.creationTab') }}</button><button :aria-current="tab==='cache'?'page':undefined" @click="switchTab('cache')">{{ t('components.cache.heading') }}</button><button :aria-current="tab==='app-update'?'page':undefined" @click="switchTab('app-update')">{{ t('components.update.heading') }}</button><button :aria-current="tab==='about'?'page':undefined" @click="switchTab('about')">{{ t('components.about.heading') }}</button></template>
+      <template v-else><button :aria-current="tab==='appearance'?'page':undefined" @click="switchTab('appearance')">{{ t('appearance.title') }}</button><button :aria-current="tab==='global-java'?'page':undefined" @click="switchTab('global-java')">{{ t('management.globalJava') }}</button><button :aria-current="tab==='test-admins'?'page':undefined" @click="switchTab('test-admins')">{{ t('settingsPage.testAdmins') }}</button><button :aria-current="tab==='initialization'?'page':undefined" @click="switchTab('initialization')">{{ t('settings.initialization') }}</button><button :aria-current="tab==='scan'?'page':undefined" @click="switchTab('scan')">{{ t('settings.scan') }}</button><button :aria-current="tab==='creation'?'page':undefined" @click="switchTab('creation')">{{ t('settingsPage.creationTab') }}</button><button :aria-current="tab==='cache'?'page':undefined" @click="switchTab('cache')">{{ t('components.cache.heading') }}</button><button :aria-current="tab==='app-update'?'page':undefined" @click="switchTab('app-update')">{{ t('settings.updates') }}</button><button :aria-current="tab==='about'?'page':undefined" @click="switchTab('about')">{{ t('components.about.heading') }}</button></template>
       </nav><section class="sheet" :aria-busy="saving">
-      <OperationButton v-if="preferencesTab && connected && (preferencesConflict || !preferencesReady || error)"
+      <OperationButton v-if="preferencesOnTab && connected && (preferencesConflict || !preferencesReady || error)"
         :label="t('action.retryRead')" :busy-label="t('activity.loading')" :busy="retryingRead" @click="retrySettings()" />
       <fieldset class="settings-fields" :disabled="saving || (!connected && tab!=='about') || (preferencesTab && !preferencesLoaded)">
       <template v-if="tab==='appearance'"><h2>{{ t('appearance.title') }}</h2><p v-if="!connected || !preferencesReady" class="form-error" role="alert">{{ t('settingsPage.appearanceUnverified') }}</p><div v-if="preferencesLoaded" class="field"><label for="app-theme">{{ t('appearance.theme') }}</label><div class="editor"><select id="app-theme" v-model="theme" name="theme"><option value="system">{{ t('appearance.systemTheme') }}</option><option value="light">{{ t('appearance.light') }}</option><option value="dark">{{ t('appearance.dark') }}</option></select></div></div>
@@ -1474,12 +1504,6 @@ void load()
           :disabled="saving || javaPathPickerBusy" :path-label="pathLabel" @dirty="javaSearchDirty=$event"
           @results="openJavaDialog('results')" />
       </template>
-      <template v-else-if="tab==='updates'">
-        <h2>{{ t('settings.coreUpdates') }}</h2>
-        <p v-if="!preferencesReady" class="form-error" role="alert">{{ t('settings.corePrefetchUnavailable') }}</p>
-        <label class="check"><input v-model="corePrefetch" type="checkbox"> {{ t('settings.corePrefetch') }}</label>
-        
-      </template>
       <template v-else-if="tab==='test-admins'">
         <h2>{{ t('settingsPage.testAdmins') }}</h2>
         <TestAdminFields v-model:administrators="testAdminRows" v-model:luckperms="testAdminLuckperms" v-model:op="testAdminOp" v-model:kind="testAdminKind" v-model:nodes="testAdminNodes" v-model:group="testAdminGroup"
@@ -1487,16 +1511,17 @@ void load()
       </template>
       <CachePanel v-else-if="tab==='cache'" :connected="connected" :path-separator="preferences.pathSeparator" />
       <template v-else-if="tab==='app-update'">
-        <h2>{{ t('components.update.heading') }}</h2>
+        <h2>{{ t('settings.updates') }}</h2>
         <div class="field"><label for="update-channel">{{ t('components.update.channel') }}</label><div class="editor"><select id="update-channel" v-model="updateChannel" :disabled="!updateLoaded"><option value="stable">{{ t('components.update.channelStable') }}</option><option value="prerelease">{{ t('components.update.channelPrerelease') }}</option></select></div></div>
         <div class="field"><span></span><label class="check"><input v-model="updateAutoCheck" type="checkbox" :disabled="!updateLoaded"> {{ t('components.update.autoCheck') }}</label></div>
+        <div class="field"><span></span><div class="editor"><label class="check"><input v-model="corePrefetch" type="checkbox" name="core-prefetch" :disabled="!updateLoaded || !preferencesLoaded || !preferencesReady"> {{ t('settings.corePrefetch') }}</label><p v-if="!preferencesReady" class="form-error" role="alert">{{ t('settings.corePrefetchUnavailable') }}</p></div></div>
         <AppUpdatePanel :time-format="preferences.timeFormat" :connected="connected" />
       </template>
       <AboutPanel v-else-if="tab==='about'" :time-format="preferences.timeFormat" />
       <template v-else><h2>{{ t('settings.core') }}</h2><button v-if="instance" type="button" :disabled="!connected" @click="emit('core',instance)">{{ t('settingsPage.openCoreMaintenance') }}</button></template>
       <p v-if="error && !pickerDialog?.open" role="alert" class="form-error">{{ error }}</p>
     </fieldset></section></div></OverlayScroll>
-  <div v-if="tab!=='about' && tab!=='cache'" class="settings-footer"><span role="status" :class="{'save-success':saveSucceeded,'save-warning':saveNeedsVerification,'save-failure':saveFailedMessage}">{{ message }}</span><div class="actions"><button :disabled="saving || !editableTab || (!baseline && !javaSearchDirty)" @click="reset" :title="instance?undefined:t('settings.restoreTitle')">{{ instance?t('action.cancelChanges'):t('action.restore') }}</button><button class="primary" :disabled="saving || !connected || !editableTab || (preferencesTab && (!preferencesReady || preferencesConflict)) || (tab==='appearance' && selectionOpacityInvalid) || (tab==='java' && !javaCanSave) || ((tab==='restart'||tab==='autorestart')&&(!settings.revision||!baseline)) || (tab==='autorestart' && !autoRestartPayload) || (tab==='world' && !worldCanSave) || (tab==='initialization'&&(!init || !dirty)) || (tab==='scan' && (!scan || scopeSavingStart || scanPickerBusy || !dirty)) || (tab==='global-java' && !globalJavaCanSave) || (tab==='creation' && (!savedCreation || !dirty || creationPickerBusy)) || (tab==='test-admins' && (!testAdmins || !dirty || testAdminFetching)) || (tab==='app-update' && (!updateLoaded || !dirty))" @click="save()">{{ tab==='world' ? t('action.saveShort') : t('action.save') }}</button></div></div>
+  <div v-if="tab!=='about' && tab!=='cache'" class="settings-footer"><span role="status" :class="{'save-success':saveSucceeded,'save-warning':saveNeedsVerification,'save-failure':saveFailedMessage}">{{ message }}</span><div class="actions"><button :disabled="saving || !editableTab || (!baseline && !javaSearchDirty)" @click="reset" :title="instance?undefined:t('settings.restoreTitle')">{{ instance?t('action.cancelChanges'):t('action.restore') }}</button><button class="primary" :disabled="saving || !connected || !editableTab || (preferencesTab && (!preferencesReady || preferencesConflict)) || (tab==='appearance' && selectionOpacityInvalid) || (tab==='java' && !javaCanSave) || ((tab==='restart'||tab==='autorestart')&&(!settings.revision||!baseline)) || (tab==='autorestart' && !autoRestartPayload) || (tab==='world' && !worldCanSave) || (tab==='initialization'&&(!init || !dirty)) || (tab==='scan' && (!scan || scopeSavingStart || scanPickerBusy || !dirty)) || (tab==='global-java' && !globalJavaCanSave) || (tab==='creation' && (!savedCreation || !dirty || creationPickerBusy)) || (tab==='test-admins' && (!testAdmins || !dirty || testAdminFetching)) || (tab==='app-update' && (!updateLoaded || !dirty || (corePrefetchDirty && (!preferencesReady || preferencesConflict))))" @click="save()">{{ tab==='world' ? t('action.saveShort') : t('action.save') }}</button></div></div>
   <dialog ref="scopeConfirmDialog" class="scope-confirm" aria-labelledby="scope-confirm-title"
     @cancel.prevent="!saving && scopeConfirmDialog?.close()" @close="scopePlan=undefined">
     <h2 id="scope-confirm-title">{{ t('management.scopeConfirm') }}</h2>

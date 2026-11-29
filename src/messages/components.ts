@@ -28,7 +28,6 @@ export const componentsMessages = {
   'components.cache.reason.changed': ['項目已變更，請重新核對', 'The entry changed. Refresh and try again.'],
   'components.cache.reason.customFolder': ['這個 GUI 使用自訂的 WebView2 資料夾，無法從這裡清除', 'This GUI uses a custom WebView2 folder, which cannot be cleared from here'],
   'components.cache.reason.other': ['系統錯誤（{reason}）', 'System error ({reason})'],
-  'components.update.heading': ['應用程式更新', 'App updates'],
   'components.update.currentVersion': ['目前版本', 'Current version'],
   'components.update.channel': ['更新通道', 'Update channel'],
   'components.update.channelStable': ['正式版', 'Releases'],
