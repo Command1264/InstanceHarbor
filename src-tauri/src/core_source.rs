@@ -1586,32 +1586,6 @@ pub(super) fn prepare_creation_download(
     creation_assets::prepare(root, profile, progress)
 }
 
-pub(super) fn create_download(root: &Path, args: &[String]) -> Result<Value> {
-    let [name, request, java_path, port, family, minecraft] = args else {
-        return Err("InvalidProvisionArguments".into());
-    };
-    if !instance_name(name) || !token(request) || !port.parse::<u16>().is_ok_and(|port| port != 0) {
-        return Err("InvalidProvisionArguments".into());
-    }
-    let (profile, mojang_url) = fixed_creation_target(family, minecraft)?;
-    let directory = download_directory(root, &profile)?;
-    let receipt = root.join("jobs").join(format!("{request}.json"));
-    if !receipt.exists() {
-        java(java_path)?;
-        publish_downloads(root, &profile, mojang_url)?;
-    }
-    dispatch(&[
-        root.to_string_lossy().into_owned(),
-        "create".into(),
-        name.clone(),
-        request.clone(),
-        java_path.clone(),
-        port.clone(),
-        directory.join("server.jar").to_string_lossy().into_owned(),
-        directory.join("mojang.jar").to_string_lossy().into_owned(),
-    ])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

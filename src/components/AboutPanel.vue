@@ -1,23 +1,24 @@
 <script setup lang="ts">
 import { invoke } from '@tauri-apps/api/core'
 import { onMounted, ref } from 'vue'
+import { aboutInfo, loadAboutInfo } from '../about-info'
 import { useAppLanguage } from '../i18n'
 import { errorText, nativeBridge } from '../manager'
-import { aboutCommitText, type AboutInfo, type AboutLink } from '../about'
+import { aboutCommitText, type AboutLink } from '../about'
 import type { TimeFormat } from '../i18n'
 import AppUpdatePanel from './AppUpdatePanel.vue'
 
-defineProps<{ timeFormat?: TimeFormat }>()
+defineProps<{ timeFormat?: TimeFormat; connected?: boolean }>()
 
 const { t } = useAppLanguage()
-const info = ref<AboutInfo>()
+const info = aboutInfo
 const readError = ref('')
 const openError = ref('')
 
 onMounted(async () => {
-  if (!nativeBridge) return
+  if (!nativeBridge || info.value) return
   try {
-    info.value = await invoke<AboutInfo>('about_info')
+    await loadAboutInfo()
   } catch (error) {
     readError.value = t('components.about.readFailed', { reason: errorText(error) })
   }
@@ -37,9 +38,9 @@ async function open(link: AboutLink) {
   <section aria-labelledby="about-heading">
     <h2 id="about-heading">{{ t('components.about.heading') }}</h2>
     <div class="field"><span class="about-label">{{ t('components.about.version') }}</span><span class="about-value">{{ info?.version ?? '--' }}</span></div>
-    <AppUpdatePanel :time-format="timeFormat" :show-version="false" />
     <div class="field"><span class="about-label">{{ t('components.about.commit') }}</span><span class="about-value mono">{{ info ? aboutCommitText(info.commit) : '--' }}</span></div>
     <div v-if="info?.workspace" class="field"><span class="about-label">{{ t('components.about.workspace') }}</span><span class="about-value mono">{{ info.workspace }}</span></div>
+    <AppUpdatePanel :time-format="timeFormat" :connected="connected" :show-version="false" />
     <div class="field"><span class="about-label">{{ t('components.about.author') }}</span><span class="about-value">{{ info?.author ?? '--' }}</span></div>
     <div class="field"><span class="about-label">{{ t('components.about.links') }}</span><div class="actions">
       <button type="button" :disabled="!info" @click="open('repository')">{{ t('components.about.repository') }}</button>
@@ -54,6 +55,8 @@ async function open(link: AboutLink) {
       <small v-if="info && (!info.license || !info.notices)" class="hint">{{ t('components.about.noticesMissing') }}</small>
     </div></div>
     <p v-if="readError || openError" role="alert" class="form-error">{{ readError || openError }}</p>
+    <!-- The update settings, saved through the settings footer (#98). -->
+    <slot />
   </section>
 </template>
 

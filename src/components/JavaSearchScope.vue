@@ -199,24 +199,23 @@ defineExpose({ canSave, previewInput, restore, prepareSave, persist, focusIssue 
       <button type="button" :disabled="busy || !saved" @click="emit('results')">{{ t('management.javaSearchResults') }}</button>
     </div>
     <p class="hint">{{ t('management.javaSearchHelp') }}</p>
-    <template v-if="saved">
-      <fieldset class="java-search-sources" :disabled="busy">
-        <legend>{{ t('management.javaSearchSources') }}</legend>
-        <div class="java-source-options">
-          <label v-for="(name, source) in sourceNames" :key="source" class="check">
-            <input v-model="sources[source]" type="checkbox">
-            {{ t(name) }}
-          </label>
-        </div>
-      </fieldset>
-      <ManagementPathRows kind="allow" :rows="rows"
-        context="java" :max-rows="maxRows" :busy="busy" :issues="issues" :unavailable="unavailable"
-        @add="add" @edit="edit" @remove="remove"
-        @picking="picking=$event" @failed="pickerFailed" />
-      <div class="actions">
-        <button type="button" :disabled="busy" @click="restoreDefaults">{{ t('management.javaSearchDefaults') }}</button>
+    <!-- Rendered before the first read and disabled, so the tab does not grow when it returns. -->
+    <fieldset class="java-search-sources" :disabled="busy || !saved">
+      <legend>{{ t('management.javaSearchSources') }}</legend>
+      <div class="java-source-options">
+        <label v-for="(name, source) in sourceNames" :key="source" class="check">
+          <input v-model="sources[source]" type="checkbox">
+          {{ t(name) }}
+        </label>
       </div>
-    </template>
+    </fieldset>
+    <ManagementPathRows kind="allow" :rows="rows"
+      context="java" :max-rows="maxRows" :busy="busy || !saved" :issues="issues" :unavailable="unavailable"
+      @add="add" @edit="edit" @remove="remove"
+      @picking="picking=$event" @failed="pickerFailed" />
+    <div class="actions">
+      <button type="button" :disabled="busy || !saved" @click="restoreDefaults">{{ t('management.javaSearchDefaults') }}</button>
+    </div>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <OperationButton v-if="conflict || (!saved && error)"
       :label="t(conflict ? 'management.javaSearchDiscardReload' : 'management.reload')" :busy-label="t('activity.loading')"

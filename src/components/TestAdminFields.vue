@@ -31,6 +31,10 @@ const stateNames = {
 const allReady = computed(() => !!props.artifacts?.length && props.artifacts.every(row => row.state === 'Ready'))
 const luckpermsOff = computed(() => props.busy || !luckperms.value)
 // The nodes and group stay when LuckPerms is off or "all" is chosen; only their clear buttons remove them.
+// They sit in a collapsed section under the permission choice (#98), opened while they are in use.
+const detailsOpen = ref(false)
+const detailsInUse = computed(() => kind.value === 'custom' || !!group.value || !!props.nodesError)
+watch(detailsInUse, value => { if (value) detailsOpen.value = true }, { immediate: true })
 
 // The UUID is read-only: it is always the one looked up for the name beside it.
 // `owners` remembers that name; a saved row's UUID belongs to its saved name.
@@ -132,6 +136,9 @@ onBeforeUnmount(() => timers.forEach(timer => clearTimeout(timer)))
       <label for="test-admin-kind">{{ t('components.testAdmins.grant') }}</label>
       <div class="editor"><select id="test-admin-kind" v-model="kind" :disabled="luckpermsOff"><option value="all">{{ t('components.testAdmins.grantAll') }}</option><option value="custom">{{ t('components.testAdmins.grantCustom') }}</option></select></div>
     </div>
+    <details class="permission-details" :open="detailsOpen"
+      @toggle="detailsOpen = ($event.currentTarget as HTMLDetailsElement).open">
+      <summary>{{ t('components.testAdmins.nodesAndGroup') }}</summary>
     <div class="field">
       <label for="test-admin-nodes">{{ t('components.testAdmins.nodes') }}</label>
       <div class="editor"><div class="with-clear"><textarea id="test-admin-nodes" v-model="nodes" name="test-admin-nodes" rows="4" autocomplete="off" spellcheck="false" :placeholder="t('components.testAdmins.nodesPlaceholder')" :disabled="luckpermsOff || kind !== 'custom'" :aria-invalid="nodesError ? 'true' : undefined" :aria-describedby="nodesError ? 'test-admin-nodes-error' : undefined"></textarea>
@@ -143,6 +150,7 @@ onBeforeUnmount(() => timers.forEach(timer => clearTimeout(timer)))
       <div class="editor"><div class="with-clear"><input id="test-admin-group" v-model.trim="group" name="test-admin-group" autocomplete="off" spellcheck="false" maxlength="36" :disabled="luckpermsOff">
         <button type="button" :aria-label="t('components.testAdmins.clearGroup')" :disabled="busy || !group" @click="group = ''">{{ t('components.testAdmins.clear') }}</button></div></div>
     </div>
+    </details>
   </section>
   <section class="test-admins" aria-labelledby="test-admins-luckperms">
     <h3 id="test-admins-luckperms">LuckPerms</h3>
@@ -180,4 +188,8 @@ onBeforeUnmount(() => timers.forEach(timer => clearTimeout(timer)))
 .editor > .form-error { margin-top: 0; }
 .with-clear > button { flex: none; }
 .toggles { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin-block: .5rem; }
+.permission-details { margin-block: .875rem; }
+.permission-details > summary { min-height: 2.125rem; padding: .5rem .75rem; border: 1px solid var(--border); border-radius: 6px; background: var(--raised); }
+.permission-details[open] > summary { margin-bottom: 0; }
+.permission-details .field:last-child { border-bottom: 0; padding-bottom: 0; }
 </style>

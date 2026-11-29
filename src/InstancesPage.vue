@@ -206,6 +206,9 @@ const consoleTargets = computed(() => chosen.value.filter(canOpenConsole))
 function consoleText(row: Instance) { return row.console && canStop(row) ? consoleSummary(row.console) : '--' }
 const consoleHint = computed(() => t('instances.consoleHint'))
 const single = computed(() => chosen.value.length === 1 ? chosen.value[0] : undefined)
+// The detail panel shows another server's details from the top, not at the previous server's position.
+const detailScroll = ref<{ viewport?: HTMLDivElement }>()
+watch(() => selected.value.join(','), () => void nextTick(() => { const view = detailScroll.value?.viewport; if (view) { view.scrollTop = 0; view.scrollLeft = 0 } }))
 const currentMeta = computed(() => single.value && metaByName.value.get(single.value.name))
 const diagnosticProxies = computed(() => props.meta.filter(item => item.core?.family?.toLowerCase() === 'velocity').map(item => item.name))
 function isQueued(row:Instance){return row.state==='Stopped' && !!props.queuedNames?.has(row.name)}
@@ -303,7 +306,7 @@ function canSubmitBatch(action:'start'|'stop'|'restart', rows:Instance[]) {
   </header>
   <div class="toolbar"><label class="search-label">{{ t('instances.searchLabel') }}<input v-model="query" type="search" name="instance-search" autocomplete="off"></label>
     <label>{{ t('instances.statusLabel') }}<select v-model="filter" name="status-filter"><option value="all">{{ t('activity.allResults') }}</option><option value="running">{{ t('instance.state.listening') }}</option><option value="stopped">{{ t('instance.state.stopped') }}</option><option value="attention">{{ t('instances.filterAttention') }}</option></select></label>
-    <label v-if="groupData.groups.length">{{ t('instances.group.filterLabel') }}<select v-model="groupFilter" name="group-filter"><option value="all">{{ t('instances.group.allGroups') }}</option><option v-for="group in groupData.groups" :key="group.id" :value="'group:'+group.id">{{ group.name }}</option><option value="ungrouped">{{ t('instances.group.ungrouped') }}</option></select></label>
+    <label>{{ t('instances.group.filterLabel') }}<select v-model="groupFilter" name="group-filter" :disabled="!groupData.groups.length"><option value="all">{{ t('instances.group.allGroups') }}</option><option v-for="group in groupData.groups" :key="group.id" :value="'group:'+group.id">{{ group.name }}</option><option value="ungrouped">{{ t('instances.group.ungrouped') }}</option></select></label>
     <div class="actions toolbar-controls"><OperationButton class="refresh-control" :label="refreshLabel" :busy-label="t('action.checking')" :busy="refreshBusy" @click="emit('refresh')" />
     <ActionMenu :label="t('instances.allActions')">
       <button :disabled="!canSubmitBatch('start',rows)" @click="emit('batch-action','start',batchRows('start',rows))">{{ t('instances.startAll') }}</button>
@@ -318,7 +321,7 @@ function canSubmitBatch(action:'start'|'stop'|'restart', rows:Instance[]) {
   <p class="operation-status selectable" role="status">{{ feedback }}</p>
   <p v-if="groupError" class="form-error group-error" role="alert">{{ groupError }}</p>
   <div class="workspace">
-    <section class="list-panel" :aria-label="t('instances.listLabel')" @click="blankClickClears"><div v-if="!loaded" class="selection-line"><span>{{ t('instances.listNotLoaded') }}</span></div>
+    <section class="list-panel" :aria-label="t('instances.listLabel')" @click="blankClickClears"><div v-if="!loaded && !initialLoading" class="selection-line"><span>{{ t('instances.listNotLoaded') }}</span></div>
       <OverlayScroll v-if="initialLoading || visible.length" class="table-wrap" :label="t('instances.listLabel')"><table ref="instanceTable" class="instances"><thead><tr><th :aria-sort="sort==='name' ? (direction===1?'ascending':'descending') : 'none'"><button type="button" @click="setSort('name')">{{ t('nav.instances') }} {{ sort==='name' ? (direction===1?'↑':'↓') : '' }}</button></th><th class="core-column" :aria-sort="sort==='core' ? (direction===1?'ascending':'descending') : 'none'"><button type="button" @click="setSort('core')">{{ t('instances.colCore') }} {{ sort==='core' ? (direction===1?'↑':'↓') : '' }}</button></th><th :aria-sort="sort==='port' ? (direction===1?'ascending':'descending') : 'none'"><button type="button" @click="setSort('port')">Port {{ sort==='port' ? (direction===1?'↑':'↓') : '' }}</button></th><th :aria-sort="sort==='state' ? (direction===1?'ascending':'descending') : 'none'"><button type="button" @click="setSort('state')">{{ t('instances.observedState') }} {{ sort==='state' ? (direction===1?'↑':'↓') : '' }}</button></th><th :aria-sort="sort==='recent' ? (direction===1?'ascending':'descending') : 'none'"><button type="button" @click="setSort('recent')">{{ t('instances.recentAction') }} {{ sort==='recent' ? (direction===1?'↑':'↓') : '' }}</button></th></tr></thead>
         <tbody><template v-for="entry in entries" :key="entry.kind==='row'?'row:'+entry.row.name:'group:'+(entry.section.id??'')"><tr v-if="entry.kind==='group'" class="group-row" :data-group="entry.section.id ?? ''" @contextmenu="showGroupMenu($event,entry.section)">
           <td colspan="5"><div class="group-head"><button type="button" class="quiet group-toggle" :aria-expanded="!entry.section.collapsed" :disabled="!connected || groupBusy" @click="toggleGroup(entry.section)"><span class="group-caret" aria-hidden="true">{{ entry.section.collapsed ? '▸' : '▾' }}</span><span class="group-name">{{ entry.section.name ?? t('instances.group.ungrouped') }}</span></button><span class="group-count">{{ t('instances.group.count', { count: entry.section.members.length, running: entry.section.running }) }}</span><button type="button" class="quiet group-actions" :aria-label="t('instances.group.actionsNamed', { name: entry.section.name ?? t('instances.group.ungrouped') })" @click="showGroupMenu($event,entry.section)">{{ t('instances.group.actions') }}</button></div></td>
@@ -327,8 +330,8 @@ function canSubmitBatch(action:'start'|'stop'|'restart', rows:Instance[]) {
           <td class="core-column">
             <div class="core-version">
               <span :title="coreReason(row.name)">{{ coreVersions.get(row.name)?.version ?? t('instances.coreUnchecked') }}</span>
-              <small v-if="coreVersions.get(row.name)?.build" class="core-build" translate="no">
-                {{ coreBuildText(coreVersions.get(row.name)?.build ?? '') }}
+              <small class="core-build" translate="no">
+                {{ coreVersions.get(row.name)?.build ? coreBuildText(coreVersions.get(row.name)?.build ?? '') : '--' }}
                 <template v-if="coreVersions.get(row.name)?.update">
                   <span aria-hidden="true"> → {{ coreVersions.get(row.name)?.update }}</span>
                   <span class="sr-only" translate="yes"> {{ t('core.batch.updateTo', { build: coreVersions.get(row.name)?.update ?? '' }) }}</span>
@@ -338,7 +341,7 @@ function canSubmitBatch(action:'start'|'stop'|'restart', rows:Instance[]) {
           </td><td class="number">{{ row.port }}</td><td><span class="badge" :class="stateClass(row)">{{ displayState(row) }}</span><span v-if="row.stateIssue" class="sub">{{ stateIssueText(row) }}</span></td><td>{{ recentByName.get(row.name) ? `${actionName(recentByName.get(row.name)!.action)} · ${jobStateName(recentByName.get(row.name)!.state)}` : t('instances.noActions') }}</td>
         </tr></template></template></tbody></table><InitialQueryProgress v-if="initialLoading" centered :label="t('instances.loadingList')" /></OverlayScroll><div v-else class="empty list-empty"><p>{{ !loaded ? t('instances.emptyNotLoaded') : rows.length ? t('instances.emptyNoMatch') : t('instances.emptyNone') }}</p><div v-if="loaded && !rows.length" class="actions"><button class="primary" type="button" :disabled="!connected" @click="emit('create')">{{ t('instances.createInstance') }}</button><button type="button" :disabled="!connected" @click="emit('add-management-folder')">{{ t('management.add') }}</button></div></div>
     </section>
-    <aside class="detail-panel" :aria-label="t('instances.detailLabel')"><OverlayScroll class="detail-scroll" :label="t('instances.detailContentLabel')"><div class="detail-content">
+    <aside class="detail-panel" :aria-label="t('instances.detailLabel')"><OverlayScroll ref="detailScroll" class="detail-scroll" :label="t('instances.detailContentLabel')"><div class="detail-content">
       <template v-if="chosen.length > 1"><h2>{{ t('instances.selectedHeading', { count: chosen.length }) }}</h2>
         <div class="detail-actions">
           <button :class="{primary:canSubmitBatch('start',chosen)}" :disabled="!canSubmitBatch('start',chosen)" @click="emit('batch-action','start',batchRows('start',chosen))">{{ t('instances.startSelected',{count:batchCount('start',chosen)}) }}</button>

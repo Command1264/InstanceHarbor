@@ -11,8 +11,6 @@ mod yaml;
 pub(super) mod yaml_preflight;
 #[path = "policy_settings/resource_pack.rs"]
 mod resource_pack;
-#[path = "policy_settings/world_batch_preview.rs"]
-mod world_batch_preview;
 use policy_catalog::{reason_text, Binding, Field, Profile, FIELDS, PROFILES};
 
 const BASE_FIELDS: &[(&str, &str, u64)] = &[
@@ -1413,8 +1411,6 @@ pub(super) fn dispatch(root: &Path, verb: &str, args: &[String]) -> Option<Resul
             }))
         }
         ("save-initialization", [input]) => Some(save_initialization(root, input)),
-        ("world-batch-preview", [request]) => Some(world_batch_preview::preview(root, request)),
-        ("world-batch-preview", _) => Some(Err("InvalidWorldPreviewTargets".into())),
         ("world-settings", [name]) => Some(world_settings(root, name, None)),
         ("world-settings", [name, input]) => Some(world_settings(root, name, Some(input))),
         ("save-world-settings", [name, input]) => Some(save_world_settings(root, name, input)),

@@ -82,7 +82,7 @@ defineExpose({ open })
     <h2 id="velocity-version-title">{{ t('components.velocityVersion.title', { name }) }}</h2>
     <template v-if="step === 'choose'">
       <p>{{ t('components.velocityVersion.chooseHint') }}</p>
-      <p v-if="current">{{ t('components.velocityVersion.current', { version: coreVersionText(current) }) }}</p>
+      <p>{{ t('components.velocityVersion.current', { version: current ? coreVersionText(current) : '--' }) }}</p>
       <p v-if="loading" role="status">{{ t('components.velocityVersion.loading') }}</p>
       <p v-else-if="!error && !versions.length" role="status">{{ t('components.velocityVersion.none') }}</p>
       <fieldset v-if="versions.length" class="velocity-versions">

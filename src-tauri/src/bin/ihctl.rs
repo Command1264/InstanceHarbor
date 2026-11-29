@@ -44,7 +44,6 @@ fn main() {
             }
             let verdict = match arguments.get(1).map(String::as_str) {
                 Some("doctor" | "defaults-diff") => Some("ok"),
-                Some("admin-verify") => Some("verified"),
                 _ => None,
             };
             if verdict.is_some_and(|key| result[key] != true) {

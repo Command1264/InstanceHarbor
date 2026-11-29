@@ -71,7 +71,7 @@ export const appMessages = {
   'app.remove.removing': ['正在移除管理', 'Removing from management'],
   'app.remove.done': ['{name} 已移除管理', '{name} removed from management'],
   'app.remove.error': ['無法移除管理：{error}', 'Could not remove from management: {error}'],
-  'app.bridgeNotice': ['此瀏覽器沒有原生管理橋接。請使用 InstanceHarbor 桌面程式；設計預覽另在 preview/ 提供。', 'This browser has no native management bridge. Use the InstanceHarbor desktop app. The design preview is available separately in preview/.'],
+  'app.bridgeNotice': ['此瀏覽器沒有原生管理橋接。請使用 InstanceHarbor 桌面程式。', 'This browser has no native management bridge. Use the InstanceHarbor desktop app.'],
   'app.registry.intro': ['部分實例無法核對。請檢查下列項目，再按「重新核對」。', 'Some instances could not be verified. Review the items below, then select Refresh.'],
   'app.registry.label': ['無法核對的實例', 'Instances that could not be verified'],
   'app.dialog.content': ['對話框內容', 'Dialog content'],

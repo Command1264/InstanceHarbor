@@ -1,7 +1,7 @@
 //! Shared cores (#62). Each core JAR is stored once in the workspace, in
 //! `shared-cores/<SHA-256>.jar`, and marked read-only. An instance folder keeps
 //! its core JAR as another name (an NTFS hardlink) of that file, so the folder
-//! still starts on its own, and V1 fallback, hand-over and export are unchanged.
+//! still starts on its own, and removing management and export are unchanged.
 //! When the instance folder is on another drive, or the link fails, the core is
 //! copied as before.
 //!

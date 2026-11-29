@@ -9,7 +9,6 @@ import {
   type TimeFormat,
 } from '../i18n'
 
-const props = defineProps<{ showTime?: boolean; titleValues?: Record<string, string>; inheritedTitle?: string }>()
 const timeFormat = defineModel<TimeFormat>('timeFormat', { default: 'local24' })
 const titleTemplate = defineModel<string>('consoleTitleTemplate', { required: true })
 const { t, locale } = useAppLanguage()
@@ -17,11 +16,8 @@ const sampleTime = Date.now()
 const titleField = ref<HTMLInputElement>()
 const touchedTitle = ref(false)
 const placeholderKey = ref('instance')
-const effectiveTitle = computed(() => !titleTemplate.value.trim() && props.inheritedTitle
-  ? props.inheritedTitle : titleTemplate.value)
-const preview = computed(() => renderConsoleTitle(effectiveTitle.value,
-  props.titleValues ?? { instance: t('appearance.titleSample') }))
-const titleError = computed(() => validateConsoleTitle(effectiveTitle.value))
+const preview = computed(() => renderConsoleTitle(titleTemplate.value, { instance: t('appearance.titleSample') }))
+const titleError = computed(() => validateConsoleTitle(titleTemplate.value))
 
 function insertPlaceholder() {
   if (!titleField.value) return
@@ -37,7 +33,7 @@ function insertPlaceholder() {
 </script>
 
 <template>
-  <div v-if="showTime !== false" class="field">
+  <div class="field">
     <label for="app-time-format">{{ t('appearance.timeFormat') }}</label>
     <div class="editor">
       <select id="app-time-format" v-model="timeFormat" name="time-format" aria-describedby="app-time-preview">
@@ -49,14 +45,13 @@ function insertPlaceholder() {
     </div>
   </div>
   <div class="field">
-    <label for="app-console-title">{{ t(inheritedTitle ? 'appearance.instanceConsoleTitle' : 'appearance.consoleTitle') }}</label>
+    <label for="app-console-title">{{ t('appearance.consoleTitle') }}</label>
     <div class="editor">
       <input id="app-console-title" ref="titleField" v-model="titleTemplate" name="console-title"
         type="text" maxlength="256" autocomplete="off" :spellcheck="false" translate="no"
         :aria-invalid="touchedTitle && !!titleError"
-        :aria-describedby="[inheritedTitle ? 'app-console-title-help' : '', touchedTitle && titleError ? 'app-console-title-error' : preview ? 'app-console-title-preview' : ''].filter(Boolean).join(' ') || undefined"
+        :aria-describedby="touchedTitle && titleError ? 'app-console-title-error' : preview ? 'app-console-title-preview' : undefined"
         @blur="touchedTitle=true">
-      <small v-if="inheritedTitle" id="app-console-title-help" class="hint">{{ t('appearance.inheritedTitleHelp') }}</small>
       <small v-if="touchedTitle && titleError" id="app-console-title-error" class="form-error" role="status">
         {{ t(titleError === 'invalid' ? 'appearance.titleLength' : 'appearance.titlePlaceholder') }}
       </small>

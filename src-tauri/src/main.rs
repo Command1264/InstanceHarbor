@@ -336,9 +336,6 @@ async fn manage_inner(
     let root = std::env::var("IH_WORKSPACE")
         .map_err(|_| "MissingWorkspaceBinding: 未指定管理工作區。")?;
     let mut command = vec![root];
-    if arguments.first().is_some_and(|verb| verb == "legacy-preview") {
-        return Err("此版本僅提供一般匯入。".into());
-    }
     if arguments.first().is_some_and(|verb| {
         matches!(
             verb.as_str(),

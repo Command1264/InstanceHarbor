@@ -10,7 +10,7 @@ const ALLOWED_ALWAYS_VISIBLE = [
   "SettingsPage.vue: {{ t('settings.javaCheckHelp') }}",
   "SettingsPage.vue: {{ t('settings.restartScheduleHelp') }}",
   "SettingsPage.vue: {{ t('settingsPage.jvmFlagsHelp') }}",
-  "SettingsPage.vue: {{ world.profile ? coreFamilyName(world.profile.family) + ' ' + world.profile.version : t('settingsPage.worldProfilePending') }}",
+  "SettingsPage.vue: {{ world?.profile ? coreFamilyName(world.profile.family) + ' ' + world.profile.version : t('settingsPage.worldProfilePending') }}",
   "SettingsPage.vue: {{ t('settingsPage.worldApplyNotice') }}",
   "SettingsPage.vue: {{ t('settingsPage.yamlChangedFiles') }}",
   "SettingsPage.vue: {{ t('settingsPage.scanHelp') }}",
@@ -18,6 +18,8 @@ const ALLOWED_ALWAYS_VISIBLE = [
   "SettingsPage.vue: {{ t('settingsPage.creationParentHelp') }}",
   // Fast open trades memory for speed (#56); the measured cost must be seen before turning it on.
   "SettingsPage.vue: {{ t('appearance.fastOpenHint') }}",
+  // Core prefetch downloads server core JARs, not InstanceHarbor updates (#98); the hint keeps the two apart.
+  "SettingsPage.vue: {{ t('settings.corePrefetchHint') }}",
   "App.vue: {{ selectedLog?.path ?? logs?.path ?? t('app.logs.noPath') }}",
   // Starting in a console window needs this consequence stated before the user decides.
   "App.vue: {{ t('console.confirm.warning') }}",

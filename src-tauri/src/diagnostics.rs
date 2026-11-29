@@ -140,7 +140,6 @@ fn periodic_read(action: &str) -> bool {
         action,
         "list"
             | "presentation"
-            | "presentation-metadata"
             | "instance-snapshot"
             | "preferences-snapshot"
             | "status"
@@ -152,7 +151,6 @@ fn periodic_read(action: &str) -> bool {
             | "java-discovery-settings"
             | "validate-java-discovery-settings"
             | "world-settings"
-            | "world-batch-preview"
             | "get-initialization"
             | "logs"
             | "core-batch-list"
@@ -352,7 +350,7 @@ impl Diagnostics {
         let count = result.as_ref().ok().and_then(|v| {
             if matches!(action, "list" | "batch-list" | "jobs" | "core-batch-list") {
                 v.as_array().map(Vec::len)
-            } else if matches!(action, "presentation" | "presentation-metadata" | "instance-snapshot") {
+            } else if matches!(action, "presentation" | "instance-snapshot") {
                 v.get("instances").and_then(Value::as_array).map(Vec::len)
             } else if action == "core-check" {
                 v.get("rows").and_then(Value::as_array).map(Vec::len)
@@ -396,7 +394,6 @@ pub fn safe_action(action: &str) -> &str {
     match action {
         "list"
         | "presentation"
-        | "presentation-metadata"
         | "preferences"
         | "preferences-snapshot"
         | "instance-snapshot"
@@ -432,16 +429,9 @@ pub fn safe_action(action: &str) -> &str {
         | "prepare"
         | "doctor"
         | "defaults-diff"
-        | "admin-install"
-        | "admin-verify"
         | "agent-list"
-        | "compatibility-probe-check"
         | "import"
-        | "v1-handoff-preview"
-        | "v1-handoff"
-        | "v1-handoff-rollback"
         | "adopt"
-        | "legacy-preview"
         | "core-state"
         | "core-check"
         | "core-catalog-versions"
@@ -450,7 +440,6 @@ pub fn safe_action(action: &str) -> &str {
         | "core-batch-status"
         | "core-batch-submit"
         | "core-batch-cancel"
-        | "world-batch-preview"
         | "import-batch-apply"
         | "world-live-preview"
         | "world-live-apply"
@@ -460,7 +449,6 @@ pub fn safe_action(action: &str) -> &str {
         | "world-live-queue"
         | "world-live-queue-rules"
         | "world-live-save-rules"
-        | "create-download"
         | "core-install"
         | "core-install-latest"
         | "core-restore"
