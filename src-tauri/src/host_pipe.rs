@@ -595,13 +595,6 @@ pub(super) fn local_request_executable(
     })
 }
 
-pub(super) fn legacy_status(
-    name: &str,
-    verify_peer: impl FnOnce(u32) -> super::Result<bool>,
-) -> super::Result<(u32, String)> {
-    local_request_matching(name, "status", verify_peer)
-}
-
 fn local_request_matching(
     name: &str,
     request: &str,

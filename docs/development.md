@@ -529,6 +529,8 @@ $options = @{ proxy = 'diagnostics-velocity'; route = 'paper'; plugin = 'LuckPer
 
 同類核心超過一個時回報 `CoreArtifactAmbiguous`。插件放在 `plugins` 裡，不影響判斷。
 
+鎖定的 Velocity 核心雜湊 `db6be7e3…aaa` 對應官方的 `velocity-4.2.1-SNAPSHOT-38.jar`（build 38，stable）。檔名標示的 build 與此不同時，以雜湊為準。內建清單沒有的官方 build 會改用 PaperMC 官方清單核對。
+
 核心自述的內容在本機讀取，不需要網路，也不會執行核心：
 
 | 核心 | 讀取位置 | 取得的資訊 |
@@ -576,7 +578,7 @@ ZIP 目錄記錄每個項目的 CRC，任一項目內容改變都會使目錄改
 相同 SHA-256 的核心只存一份（#62）。新建立的實例與做過核心更新（含還原）的實例使用共用核心；既有實例不主動轉換。
 
 - **共用區**：工作區的 `shared-cores/<SHA-256>.jar`，設為唯讀。不跨工作區共用。
-- **實例資料夾**：核心 JAR 是共用區檔案的另一個檔名（NTFS hardlink），所以資料夾仍可單獨啟動，V1 回退、移交、移除管理與匯出不受影響。
+- **實例資料夾**：核心 JAR 是共用區檔案的另一個檔名（NTFS hardlink），所以資料夾仍可單獨啟動，移除管理與匯出不受影響。
   hardlink 共用唯讀屬性，所以實例資料夾裡的核心也是唯讀；要手動換核心時，請用核心維護。
 - **不同磁碟或連結失敗**：實例不在工作區所在的磁碟時直接複製，不放進共用區；建立連結失敗時，也改為一般（可寫入）複製。
 - **所有核心種類**都適用。共用依據是內容的 SHA-256 完全相同，不要求已向官方來源核對。
@@ -584,7 +586,7 @@ ZIP 目錄記錄每個項目的 CRC，任一項目內容改變都會使目錄改
   與 #112 一起運作：官方檔名改名時，新名稱同樣是共用檔的連結，舊名稱只是被刪除。備份 `before.jar` 仍是獨立的複本。
 - **啟動**：Host 以「允許讀取與刪除檔名、不允許寫入」開啟核心，直到 Java 結束。所以 A、B 共用同一份、B 執行中時，已停止的 A 仍可更新（只改 A 的檔名），而執行中的核心任何人都無法改寫。
   核心是共用檔（檔名超過一個）時，啟動前核對 SHA-256 與登記相同，不符就拒絕啟動（`SharedCoreDigestMismatch`）。
-- **使用中的判斷**：Windows Restart Manager 會把「透過另一個檔名開著同一份檔案」的程序也算進去。刪除伺服器資料、匯入與 V1 移交檢查核心是否使用中時，共用檔（檔名超過一個）不計入其他已登記實例目前仍存活的 Host 與 Java；這個資料夾自己的執行與其他程序仍會擋下（`CoreInUse`）。
+- **使用中的判斷**：Windows Restart Manager 會把「透過另一個檔名開著同一份檔案」的程序也算進去。刪除伺服器資料與匯入檢查核心是否使用中時，共用檔（檔名超過一個）不計入其他已登記實例目前仍存活的 Host 與 Java；這個資料夾自己的執行與其他程序仍會擋下（`CoreInUse`）。
 - **畫面**：詳細面板顯示「共用核心：N 台使用同一份」，N 是共用檔的檔名數量減去共用區自己那一個。
 - **清理**：檔名只剩共用區自己那一個、而且沒有程序開啟的檔案視為未使用，可在「清除快取」刪除。
 - 舊的隱藏實驗 `shared-core.enabled`（啟動時另外複製到 `shared-core/`）已移除；既有工作區留下的 `shared-core` 資料夾不再使用，可以手動刪除。
@@ -620,7 +622,7 @@ Spigot 沒有官方下載，要用 BuildTools 在本機建置，所以 InstanceH
 
 每次啟動前，登記的檔名不存在時，會依上述規則重新尋找並更新登記，例如 Velocity 換成檔名帶有新 build 的 JAR。新核心的雜湊與登記不同時，同家族的核心會被接受（離線時以未核對方式接受）；遊戲伺服器另外要求 Minecraft 版本相同，避免世界被意外升級。其他情況維持原本的錯誤，例如 `CoreArtifactChanged`。
 
-登記、匯入預覽與 V1 移交都會用 Windows Restart Manager 查詢哪些程式開著核心 JAR。其他程式（通常是仍在執行的伺服器）開著時回報 `CoreInUse`，不檢查 Port 也不登記。查詢只讀取，不會要求程式關閉。
+登記與匯入預覽都會用 Windows Restart Manager 查詢哪些程式開著核心 JAR。其他程式（通常是仍在執行的伺服器）開著時回報 `CoreInUse`，不檢查 Port 也不登記。查詢只讀取，不會要求程式關閉。
 
 自動登記需要伺服器核心 JAR 和同層設定；核心未核對時會顯示警告。非 loopback 監聽位址的 Velocity
 需在匯入時另外確認位址，自動登記會略過。掃描略過連結及排除路徑，回報名稱、路徑、連接埠及管理權衝突。
@@ -670,40 +672,6 @@ ihctl WORKSPACE adopt NAME REQUEST_ID JAVA_EXE
 
 `delete-server` 的第二個參數是確認用的實例名稱，必須與第一個完全相同。
 
-## 從 V1 移交伺服器
-
-V1 管理的伺服器可以原地交給 1.0 管理，世界、插件與插件資料都不搬動也不改寫。移交只能用 `ihctl`，每台伺服器各做一次；代理與後端分別移交，啟動順序由使用者決定。
-
-1. 在 V1 正常停止這台伺服器並關閉 V1 的管理器，確認 V1 不會再自動重啟。
-2. 預覽。`DIRECTORY` 是伺服器資料夾的絕對路徑，可以在工作區以外：
-
-   ```powershell
-   & $ihctl $workspace v1-handoff-preview NAME DIRECTORY
-   ```
-
-   預覽是唯讀的。它會確認 V1 已停止，包括 V1 管理器鎖沒有被占用、V1 控制管道不存在、啟動紀錄裡沒有仍在執行的 V1 Host（PID 與啟動時間都要相符）、Port 上沒有監聽者，以及核心 JAR 沒有被其他程式開著。V1 在 `testlab-console` 累積的舊啟動紀錄，以及中斷後沒有 Host 身分的紀錄，不會擋下移交。接著列出要移走的 V1 標記、核心 JAR 的檔名、Port、監聽位址，以及之後要帶入的 `revision`。V1 仍在執行時回報 `V1HostRunning`、`V1ServerListening` 或 `CoreInUse`，資料夾不會變動。
-3. 移交。把預覽回傳的 `revision` 原樣帶入。Velocity 監聽非 `127.0.0.1` 時，要再附上監聽位址確認，例如 `0.0.0.0`：
-
-   ```powershell
-   & $ihctl $workspace v1-handoff NAME REQUEST JAVA DIRECTORY REVISION [LISTEN_ADDRESS]
-   ```
-
-   移交依序做這些事：
-   - 寫入 `DIRECTORY\.instanceharbor-v1-handoff\manifest.json`。
-   - 把 `workspace.json`、`.testlab-manager.lock` 與 `testlab-console` 移進同一個資料夾。
-   - 以與管理資料夾匯入相同的檢查登記這台伺服器，核心保留原本的檔名，例如 `velocity-4.2.1-SNAPSHOT-38.jar`。
-
-   任何一步失敗都會把資料夾還原。資料夾在預覽後有變動時，回報 `V1HandoffPreviewChanged`，需要重新預覽。
-4. 回退。伺服器停止時執行：
-
-   ```powershell
-   & $ihctl $workspace v1-handoff-rollback NAME
-   ```
-
-   回退會取消這台伺服器在 1.0 的登記，依清單把 V1 標記搬回原處，並刪除 `.instanceharbor-v1-handoff`，之後 V1 可以重新接手。
-
-鎖定的 Velocity 核心雜湊 `db6be7e3…aaa` 對應官方的 `velocity-4.2.1-SNAPSHOT-38.jar`（build 38，stable）。檔名標示的 build 與此不同時，以雜湊為準。內建清單沒有的官方 build 會改用 PaperMC 官方清單核對。
-
 ## 全域 Java 與建立實例
 
 「應用程式設定」的 Java 預設自動挑選與已核對核心相容的本機版本，也可以儲存指定的 `java.exe`。
@@ -741,7 +709,7 @@ Windows 預設 mise 搜尋使用帳戶本身的 Local AppData。隔離日誌的�
 舊版（1.1.0 以前）不讀這個檔案，回退後照舊使用 `instances`，重新使用新版時讀回原設定。
 名稱限 1 至 64 個小寫英文字母、數字、連字號或句點，開頭使用字母或數字，版本可直接寫入名稱，例如 `paper-1.14.4`。
 名稱不能以句點結尾（Windows 會自動去掉結尾的句點），句點前的部分也不能是 Windows 保留名稱（例如 `con.1`）。
-同一規則適用於匯入、管理資料夾自動登記與 V1 移交；request ID、run ID 與工作 ID 仍只使用小寫英數與連字號。
+同一規則適用於匯入與管理資料夾自動登記；request ID、run ID 與工作 ID 仍只使用小寫英數與連字號。
 確認畫面會顯示完整目的地。目的地尚未被管理資料夾涵蓋時，「新增管理資料夾」預設加入上層資料夾，
 可改成實例資料夾本身、更上層的資料夾，或選「不加入管理資料夾」（實例仍受管理，清單維持不變）；其他路徑會被拒絕。
 加入的資料夾內若有其他會被自動登記的伺服器，確認畫面以「自動登記為實例」逐列列出實例名稱、核心、Port 與資料夾路徑（沒有時顯示「無」），掃描方式與「新增管理資料夾」相同；
@@ -962,8 +930,6 @@ $spec = '{"audience":"Agent","project":"Lobby","instance":"paper-agent","profile
 `doctor [managed-id]` 核對工作區、政策與已登記的核心、Java 路徑和連接埠。
 `defaults-diff <managed-id>` 回傳預設差異和證據狀態。
 核心更新後會核對目前 JAR 是否符合已登記的 SHA-256，再依該核心版本讀回設定。若雜湊不符，回傳 `CoreIdentityChanged`。
-`compatibility-probe-check <manifest-json>` 可唯讀核對隔離的 Velocity／Spigot／Paper 轉送配置和固定 Via JAR。
-探針輸出包含是否已核對設定、程序啟動和客戶端連線三項證據。
 
 共用核心 JAR 驗證以隔離工作區啟用。隔離測試中，
 兩台 Paper 可使用同一份已核對的 JAR，同時各自寫入世界與設定。
@@ -1374,7 +1340,7 @@ Manager 重啟後可以停止。搭配 `-LegacyBinaryDirectory`（指向 1.1.0 �
 目前的版本可以重新啟動並控制它；金鑰檔沒有被自動刪除。
 `-Evidence` 必須是新的資料夾。開發版建置只開啟 `InstanceHarbor Dev\workspaces\<名稱>`，所以另以 `-Workspace` 指定新的隔離工作區。
 
-工作區由明確路徑建立。掃描允許與排除名單支援絕對及相對路徑。管理資料夾、匯入與新建可以使用工作區 instances 底下或工作區以外的任意本機資料夾；工作區的內部資料夾、包含工作區的上層資料夾、磁碟根目錄與 UNC 路徑一律拒絕，登記後仍依掃描白名單決定是否納管。測試使用 IPv4 回環監聽。GUI 新建沿用全域 Java 設定，並自動核對需要的 Mojang JAR。1.0 遷移入口已移出正式 GUI；V1 伺服器改用「從 V1 移交伺服器」的 CLI 指令。
+工作區由明確路徑建立。掃描允許與排除名單支援絕對及相對路徑。管理資料夾、匯入與新建可以使用工作區 instances 底下或工作區以外的任意本機資料夾；工作區的內部資料夾、包含工作區的上層資料夾、磁碟根目錄與 UNC 路徑一律拒絕，登記後仍依掃描白名單決定是否納管。測試使用 IPv4 回環監聽。GUI 新建沿用全域 Java 設定，並自動核對需要的 Mojang JAR。1.0 遷移入口已移出正式 GUI；V1 移交指令已移除（#98）。
 
 Windows 一般匯入支援放有已核對 Velocity JAR（任意檔名）與
 `velocity.toml` 的代理目錄。預設接受 `127.0.0.1:PORT`。要匯入綁定其他介面的代理，

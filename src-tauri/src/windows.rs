@@ -11,8 +11,6 @@ mod deferred_settings;
 #[path = "core_maintenance.rs"]
 mod core_maintenance;
 pub use core_maintenance::CoreUpdatePhase;
-#[path = "compatibility_probe.rs"]
-mod compatibility_probe;
 #[path = "prepare.rs"]
 mod prepare;
 #[path = "app_update.rs"]
@@ -66,10 +64,6 @@ mod core_artifact;
 pub mod gui_singleton;
 #[path = "host_pipe.rs"]
 mod host_pipe;
-#[path = "legacy_preview.rs"]
-mod legacy_preview;
-#[path = "v1_handoff.rs"]
-mod v1_handoff;
 #[path = "path_format.rs"]
 mod path_format;
 #[path = "policy_settings.rs"]
@@ -2534,9 +2528,6 @@ fn dispatch_with_progress(
     if verb == "instance-diagnostics" {
         return instance_diagnostics::inspect(&root, args);
     }
-    if verb == "legacy-preview" {
-        return legacy_preview::inspect(args);
-    }
     if matches!(verb.as_str(), "preferences" | "preferences-snapshot" | "java-check") {
         return presentation::dispatch(&root, verb, args).ok_or("InvalidPresentationArguments")?;
     }
@@ -2553,15 +2544,8 @@ fn dispatch_with_progress(
     if let Some(result) = batch_import::dispatch(&root, verb, args) {
         return result;
     }
-    if let Some(result) = v1_handoff::dispatch_verb(&root, verb, args) {
-        return result;
-    }
     if let Some(result) = creation::dispatch(&root, verb, args, progress) {
         return result;
-    }
-    if verb == "compatibility-probe-check" {
-        let [manifest] = args else { return Err("InvalidCompatibilityProbeManifest".into()); };
-        return compatibility_probe::check(&root, manifest);
     }
     if verb == "core-state" {
         return core_maintenance::dispatch(&root, verb, args).ok_or("InvalidCoreArguments")?;
@@ -2596,12 +2580,6 @@ fn dispatch_with_progress(
     if matches!(verb.as_str(), "core-batch-submit" | "core-batch-list" | "core-batch-status" | "core-batch-cancel") {
         return core_batch::client(&root, verb, args);
     }
-    if verb == "create-download" {
-        return core_source::create_download(&root, args);
-    }
-    if let Some(result) = test_permissions::dispatch(verb) {
-        return result;
-    }
     // Settings profiles (#36) take the instance writer lock per server while applying.
     if let Some(result) = settings_profiles::dispatch(&root, verb, args) {
         return result;
@@ -2609,7 +2587,7 @@ fn dispatch_with_progress(
     if let Some(result) = world_live::dispatch(&root, verb, args) {
         return result;
     }
-    if matches!(verb.as_str(), "get-initialization" | "world-settings" | "world-batch-preview") {
+    if matches!(verb.as_str(), "get-initialization" | "world-settings") {
         return policy_settings::dispatch(&root, verb, args).ok_or("InvalidSettingsArguments")?;
     }
     if let Some(result) = scan_policy::dispatch(&root, verb, args) {
@@ -2708,7 +2686,6 @@ fn dispatch_with_progress(
         "jobs"
             | "status"
             | "presentation"
-            | "presentation-metadata"
             | "instance-settings"
             | "discover-java"
             | "logs"

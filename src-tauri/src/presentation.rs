@@ -538,14 +538,12 @@ pub(super) fn readable_terminal(text: &str) -> String {
     output
 }
 
-fn presentation(root: &Path, include_preferences: bool) -> Result<Value> {
+fn presentation(root: &Path) -> Result<Value> {
     let mut result = instance_snapshot::query(root, true)?;
     let rows = result.as_object_mut().and_then(|object| object.remove("rows")).unwrap_or_default();
-    if include_preferences {
-        let mut prefs = load_preferences(root)?;
-        prefs.pins.retain(|name| rows.as_array().is_some_and(|rows| rows.iter().any(|row| row["name"].as_str() == Some(name))));
-        result["preferences"] = json!(prefs);
-    }
+    let mut prefs = load_preferences(root)?;
+    prefs.pins.retain(|name| rows.as_array().is_some_and(|rows| rows.iter().any(|row| row["name"].as_str() == Some(name))));
+    result["preferences"] = json!(prefs);
     Ok(result)
 }
 
@@ -1464,8 +1462,7 @@ pub(super) fn scan_java(scope: &global_java::JavaScanScope) -> Result<Value> {
 
 pub(super) fn dispatch(root: &Path, verb: &str, args: &[String]) -> Option<Result<Value>> {
     let result = match (verb, args) {
-        ("presentation", []) => presentation(root, true),
-        ("presentation-metadata", []) => presentation(root, false),
+        ("presentation", []) => presentation(root),
         ("preferences", []) => load_preferences(root).map(|prefs| json!(prefs)),
         ("preferences-snapshot", []) => load_preferences_version(root)
             .map(|(preferences, revision, _)| json!({"preferences":preferences,"revision":revision})),
@@ -1487,7 +1484,6 @@ pub(super) fn dispatch(root: &Path, verb: &str, args: &[String]) -> Option<Resul
         ("adopt", [name, request, executable]) => adopt(root, name, request, executable),
         (
             "presentation"
-            | "presentation-metadata"
             | "preferences"
             | "preferences-snapshot"
             | "save-preferences"
