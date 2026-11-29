@@ -19,7 +19,8 @@ import InitialQueryProgress from './components/InitialQueryProgress.vue'
 import CreateCorePicker from './components/CreateCorePicker.vue'
 import { catalogRefreshInterval, useCoreCatalog, type CatalogFamily } from './core-catalog'
 import {validPinOrder} from './pin-order'
-import {productTitle,type AboutInfo} from './about'
+import {productTitle} from './about'
+import {aboutInfo,loadAboutInfo} from './about-info'
 import { managementChoice, NO_MANAGEMENT_FOLDER, previewedManagementChoice, selectedManagementFolder, type ManagementChoice } from './creation-management'
 import { ScopeCache } from './creation-scope-cache'
 import {instanceNameIssue} from './instance-name'
@@ -1158,7 +1159,7 @@ async function openServerFolder(name:string){
 let catalogTimer:ReturnType<typeof setInterval> | undefined
 // The development channel names its workspace under the channel name, so a narrow rail
 // wraps between words and never inside "InstanceHarbor".
-const channelInfo=ref<Pick<AboutInfo,'channel'|'workspace'>>()
+const channelInfo=aboutInfo
 // Checks for a newer InstanceHarbor at most once a day; a failure only shows in settings (#65).
 onMounted(()=>{void startupUpdateCheck()})
 function openUpdateSettings(){
@@ -1168,7 +1169,7 @@ function openUpdateSettings(){
 }
 onMounted(async()=>{
   if(!nativeBridge)return
-  try{channelInfo.value=await invoke<AboutInfo>('about_info')}
+  try{await loadAboutInfo()}
   catch(error){console.warn('Could not read the channel name',error)}
 })
 onMounted(() => {

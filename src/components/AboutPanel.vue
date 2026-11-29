@@ -1,23 +1,24 @@
 <script setup lang="ts">
 import { invoke } from '@tauri-apps/api/core'
 import { onMounted, ref } from 'vue'
+import { aboutInfo, loadAboutInfo } from '../about-info'
 import { useAppLanguage } from '../i18n'
 import { errorText, nativeBridge } from '../manager'
-import { aboutCommitText, type AboutInfo, type AboutLink } from '../about'
+import { aboutCommitText, type AboutLink } from '../about'
 import type { TimeFormat } from '../i18n'
 import AppUpdatePanel from './AppUpdatePanel.vue'
 
 defineProps<{ timeFormat?: TimeFormat; connected?: boolean }>()
 
 const { t } = useAppLanguage()
-const info = ref<AboutInfo>()
+const info = aboutInfo
 const readError = ref('')
 const openError = ref('')
 
 onMounted(async () => {
-  if (!nativeBridge) return
+  if (!nativeBridge || info.value) return
   try {
-    info.value = await invoke<AboutInfo>('about_info')
+    await loadAboutInfo()
   } catch (error) {
     readError.value = t('components.about.readFailed', { reason: errorText(error) })
   }

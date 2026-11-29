@@ -186,6 +186,8 @@ const systemThemeListener=()=>{
 const settings=reactive<{name:string;java:string;port:number|null;revision:string;canSelectJavaAutomatically?:boolean}>({name:props.instance??'',java:props.instanceMeta?.java??'',port:props.instanceMeta?.port??null,revision:''})
 type InstancePending = { state: 'Queued' | 'Applying' | 'Conflict'; values: Partial<InstanceSettings> }
 const instancePending = ref<InstancePending | null>(null)
+// The unavailable notice waits for the first read, so it does not flash while the read runs.
+const instanceSettingsSettled = ref(false)
 const advancedJvm=ref("")
 const advancedJvmOpen = ref(false)
 type JvmMemory = number | '' | null
@@ -227,6 +229,7 @@ function showAutoRestart(saved?: AutoRestart | null){
   })
 }
 function showInstanceSettings(result: InstanceSettings) {
+  instanceSettingsSettled.value = true
   const pending = (result as InstanceSettings & { pending?: InstancePending | null }).pending ?? null
   instancePending.value = pending
   Object.assign(settings, result, { java: pending?.values.java ?? result.java, port: pending?.values.port ?? result.port })
@@ -653,7 +656,7 @@ onUnmounted(()=>{
   void refreshSelectionColor(props.preferences.selectionColor,nativeBridge,props.preferences.selectionOpacity)
   if(nativeBridge)void invoke('present_window',{theme:saved}).catch(e=>console.error('Could not restore the window theme',e))
 })
-watch(()=>props.instance,()=>{world.value=undefined;worldValues.value={};worldRuleDraft.value={};worldLiveValues.value={};worldLiveError.value='';worldSavePlan.value=undefined;instancePending.value=null;Object.assign(settings,{name:props.instance??'',java:props.instanceMeta?.java??'',port:props.instanceMeta?.port??null,revision:'',canSelectJavaAutomatically:undefined});baseline.value='';tab.value=props.instance?'java':updateTabRequested.value?'about':'appearance';if(!props.instance)updateTabRequested.value=false;message.value='';error.value='';void load()})
+watch(()=>props.instance,()=>{world.value=undefined;worldValues.value={};worldRuleDraft.value={};worldLiveValues.value={};worldLiveError.value='';worldSavePlan.value=undefined;instancePending.value=null;instanceSettingsSettled.value=false;Object.assign(settings,{name:props.instance??'',java:props.instanceMeta?.java??'',port:props.instanceMeta?.port??null,revision:'',canSelectJavaAutomatically:undefined});baseline.value='';tab.value=props.instance?'java':updateTabRequested.value?'about':'appearance';if(!props.instance)updateTabRequested.value=false;message.value='';error.value='';void load()})
 watch([() => props.instanceState, () => props.instanceRun], ([state]) => {
   if (tab.value === 'world' && (state === 'Stopped' || state === 'Listening') && !saving.value) void load()
   else if (state === 'Stopped' && !dirty.value && !saving.value) void load()
@@ -789,6 +792,7 @@ async function readSettings(origin:'manual'|'background'='background', profileCh
     return true
   }catch(e){
     // A background reread keeps the last valid settings on screen; only report when the user asked or nothing is shown yet.
+    if(current() && (targetTab==='java'||targetTab==='restart'||targetTab==='autorestart'))instanceSettingsSettled.value=true
     if(current() && (origin==='manual' || (!baseline.value && (targetTab!=='world'||!world.value))))error.value=t('settingsPage.readFailed',{reason:errorText(e)})
     else console.error('Background settings reload failed',e)
   }
@@ -1167,8 +1171,8 @@ void load()
       <OperationButton v-if="preferencesTab && connected && (preferencesConflict || !preferencesReady || error)"
         :label="t('action.retryRead')" :busy-label="t('activity.loading')" :busy="retryingRead" @click="retrySettings()" />
       <fieldset class="settings-fields" :disabled="saving || (!connected && tab!=='about') || (preferencesTab && !preferencesLoaded)">
-      <template v-if="tab==='appearance'"><h2>{{ t('appearance.title') }}</h2><p v-if="!connected || !preferencesReady" class="form-error" role="alert">{{ t('settingsPage.appearanceUnverified') }}</p><div v-if="preferencesLoaded" class="field"><label for="app-theme">{{ t('appearance.theme') }}</label><div class="editor"><select id="app-theme" v-model="theme" name="theme"><option value="system">{{ t('appearance.systemTheme') }}</option><option value="light">{{ t('appearance.light') }}</option><option value="dark">{{ t('appearance.dark') }}</option></select></div></div>
-        <div v-if="preferencesLoaded" class="field">
+      <template v-if="tab==='appearance'"><h2>{{ t('appearance.title') }}</h2><p v-if="!connected || !preferencesReady" class="form-error" role="alert">{{ t('settingsPage.appearanceUnverified') }}</p><div class="field"><label for="app-theme">{{ t('appearance.theme') }}</label><div class="editor"><select id="app-theme" v-model="theme" name="theme"><option value="system">{{ t('appearance.systemTheme') }}</option><option value="light">{{ t('appearance.light') }}</option><option value="dark">{{ t('appearance.dark') }}</option></select></div></div>
+        <div class="field">
           <label for="selection-color">{{ t('appearance.selectionColor') }}</label>
           <div class="editor">
             <select id="selection-color" v-model="selectionColor" name="selection-color">
@@ -1183,7 +1187,7 @@ void load()
             </select>
           </div>
         </div>
-        <div v-if="preferencesLoaded" class="field">
+        <div class="field">
           <label for="selection-opacity">{{ t('appearance.selectionOpacity') }}</label>
           <div class="editor">
             <div class="selection-opacity-control">
@@ -1207,9 +1211,9 @@ void load()
             </div>
           </div>
         </div>
-        <LanguageSetting v-if="preferencesLoaded" v-model="language" /><DisplayPreferencesFields v-if="preferencesLoaded" v-model:time-format="timeFormat" v-model:console-title-template="consoleTitleTemplate" />
-        <div v-if="preferencesLoaded" class="field"><span>{{ t('appearance.fastOpen') }}</span><div class="editor"><label class="check"><input v-model="fastOpen" type="checkbox" name="fast-open" aria-describedby="fast-open-hint"> {{ t('appearance.fastOpenToggle') }}</label><small id="fast-open-hint" class="hint">{{ t('appearance.fastOpenHint') }}</small></div></div>
-        <details v-if="preferencesLoaded" class="settings-advanced" :open="settingsAdvancedOpen"
+        <LanguageSetting v-model="language" /><DisplayPreferencesFields v-model:time-format="timeFormat" v-model:console-title-template="consoleTitleTemplate" />
+        <div class="field"><span>{{ t('appearance.fastOpen') }}</span><div class="editor"><label class="check"><input v-model="fastOpen" type="checkbox" name="fast-open" aria-describedby="fast-open-hint"> {{ t('appearance.fastOpenToggle') }}</label><small id="fast-open-hint" class="hint">{{ t('appearance.fastOpenHint') }}</small></div></div>
+        <details class="settings-advanced" :open="settingsAdvancedOpen"
           @toggle="settingsAdvancedOpen = ($event.currentTarget as HTMLDetailsElement).open">
           <summary>{{ t('settingsPage.advanced') }}</summary>
           <div class="field"><label for="path-separator">{{ t('appearance.pathSeparator') }}</label><div class="editor"><select id="path-separator" v-model="pathSeparator" name="path-separator"><option value="forward">{{ t('appearance.forwardSlash') }}</option><option value="native">{{ t('appearance.backslash') }}</option></select></div></div>
@@ -1218,7 +1222,7 @@ void load()
         <h2>{{ t('settings.java') }}</h2>
         <p v-if="instanceState!=='Stopped'" class="notice">{{ t('settingsPage.pendingApplyNotice') }}</p>
         <p v-if="instancePending" class="hint" role="status">{{ instancePending.state === 'Conflict' ? t('settingsPage.pendingConflict') : t('settingsPage.pendingKept') }}</p>
-        <p v-if="!settings.revision" class="notice">{{ t('settingsPage.instanceSettingsUnavailable') }}</p>
+        <p v-if="instanceSettingsSettled && !settings.revision" class="notice">{{ t('settingsPage.instanceSettingsUnavailable') }}</p>
         <div class="field">
           <label for="instance-java">{{ t('settingsPage.javaExecutable') }}</label>
           <div class="jvm-editor">
@@ -1316,25 +1320,24 @@ void load()
       </template>
       <template v-else-if="tab==='initialization'">
         <h2>{{ t('settings.initialization') }}</h2>
-        <template v-if="init">
           <div class="field">
             <label for="initialization-profile">{{ t('settingsPage.initProfile') }}</label>
-            <select id="initialization-profile" :value="initChoice" @change="onInitializationChoice">
-              <option v-for="profile in init.profiles" :key="profileKey(profile)" :value="profileKey(profile)">
+            <select id="initialization-profile" :value="initChoice" :disabled="!init" @change="onInitializationChoice">
+              <option v-if="!init" :value="initChoice">--</option>
+              <option v-for="profile in init?.profiles" :key="profileKey(profile)" :value="profileKey(profile)">
                 {{ coreFamilyName(profile.family) }} {{ profile.version }}
               </option>
             </select>
           </div>
-          <PolicyFields mode="initialization" :rows="init.rows" :values="initValues" @change="setInitializationValue"/>
-        </template>
-        <OperationButton v-else-if="error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
+          <PolicyFields v-if="init" mode="initialization" :rows="init.rows" :values="initValues" @change="setInitializationValue"/>
+        <OperationButton v-if="!init && error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
           :busy="retryingRead" @click="retrySettings" />
       </template>
       <template v-else-if="tab==='world'">
         <h2>{{ t('settings.world') }}</h2>
+        <p class="hint">{{ world?.profile ? coreFamilyName(world.profile.family) + ' ' + world.profile.version : t('settingsPage.worldProfilePending') }}</p>
+        <p class="notice">{{ t('settingsPage.worldApplyNotice') }}</p>
         <template v-if="world">
-          <p class="hint">{{ world.profile ? coreFamilyName(world.profile.family) + ' ' + world.profile.version : t('settingsPage.worldProfilePending') }}</p>
-          <p class="notice">{{ t('settingsPage.worldApplyNotice') }}</p>
           <p v-if="world.pending" class="hint" role="status">{{ world.pending.state === 'Conflict' ? t('settingsPage.pendingConflict') : t('settingsPage.pendingKept') }}</p>
           <details class="world-preflight">
             <summary>{{ t('settingsPage.yamlPreflightTitle') }} <span class="hint">{{ yamlPreflightSummary }}</span></summary>
@@ -1430,19 +1433,17 @@ void load()
       <template v-else-if="tab==='scan'">
         <h2>{{ t('management.paths') }}</h2>
         <p id="scan-help" class="hint">{{ t('settingsPage.scanHelp') }}</p>
-        <template v-if="scan">
-          <p v-if="scan.policy.allow.length || scan.policy.exclude.length" class="hint">{{ t('settingsPage.scanNameRules', { allow: scanNameList(scan.policy.allow), exclude: scanNameList(scan.policy.exclude) }) }}</p>
           <ManagementPathRows v-for="kind in scanKinds" :key="kind" :kind="kind" :rows="scanDraft[kind]"
-            :busy="scanPickerBusy || scopeSavingStart" :issues="scanIssues"
+            :busy="!scan || scanPickerBusy || scopeSavingStart" :issues="scanIssues"
             @add="addScanPath(kind)" @edit="(id, path) => editScanPath(kind, id, path)"
             @picking="scanPickerBusy=$event" @failed="pathPickerFailed" @remove="id => removeScanPath(kind, id)" />
-        </template>
-        <OperationButton v-else-if="error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
+          <p v-if="scan && (scan.policy.allow.length || scan.policy.exclude.length)" class="hint">{{ t('settingsPage.scanNameRules', { allow: scanNameList(scan.policy.allow), exclude: scanNameList(scan.policy.exclude) }) }}</p>
+        <OperationButton v-if="!scan && error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
           :busy="retryingRead" @click="retrySettings" />
       </template>
       <template v-else-if="tab==='creation'">
         <h2>{{ t('settingsPage.creationTab') }}</h2>
-        <template v-if="savedCreation">
+        <fieldset class="settings-fields" :disabled="!savedCreation">
           <div class="field">
             <label for="creation-parent">{{ t('settingsPage.creationParent') }}</label>
             <div class="editor">
@@ -1459,14 +1460,14 @@ void load()
             </div>
           </div>
           <p id="creation-parent-help" class="hint">{{ t('settingsPage.creationParentHelp') }}</p>
-        </template>
-        <OperationButton v-else-if="error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
+        </fieldset>
+        <OperationButton v-if="!savedCreation && error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
           :busy="retryingRead" @click="retrySettings" />
       </template>
       <template v-else-if="tab==='global-java'">
         <h2>{{ t('management.globalJava') }}</h2>
         
-        <template v-if="savedGlobalJava">
+        <fieldset class="settings-fields" :disabled="!savedGlobalJava">
           <div class="field">
             <label for="global-java-mode">{{ t('management.javaSelection') }}</label>
             <select id="global-java-mode" v-model="globalJavaMode" :disabled="javaPathPickerBusy">
@@ -1489,8 +1490,8 @@ void load()
               </button>
             </div>
           </div>
-        </template>
-        <OperationButton v-else-if="error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
+        </fieldset>
+        <OperationButton v-if="!savedGlobalJava && error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
           :busy="retryingRead" @click="retrySettings" />
         <JavaSearchScope ref="javaSearchScope" :connected="connected"
           :disabled="saving || javaPathPickerBusy" :path-label="pathLabel" @dirty="javaSearchDirty=$event"

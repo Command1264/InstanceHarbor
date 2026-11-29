@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import InitialQueryProgress from './InitialQueryProgress.vue'
+import { computed } from 'vue'
 import OperationButton from './OperationButton.vue'
 import { useAppLanguage } from '../i18n'
 import { coreBuildText } from '../core-display'
@@ -19,13 +18,12 @@ const selectedUnavailable = computed(() => !!version.value && !!props.versions?.
   && !props.versions.value.includes(version.value))
 const coldVersions = computed(() => !!props.versions?.pending && props.versions.value === undefined)
 const coldBuild = computed(() => !!props.build?.pending && props.build.value === undefined)
-const visibleProgress = ref('')
-watch(() => coldVersions.value ? 'versions' : coldBuild.value ? 'build' : '', (stage, _previous, cleanup) => {
-  visibleProgress.value = ''
-  if (!stage) return
-  const timer = setTimeout(() => { visibleProgress.value = stage }, 180)
-  cleanup(() => clearTimeout(timer))
-}, { immediate: true })
+// The version list and the build line keep their place while the catalog loads, so the
+// dialog does not jump: the select names the read in its first option, the build shows --.
+const buildText = computed(() => {
+  if (!version.value || selectedUnavailable.value || coldBuild.value || props.build?.value === undefined) return '--'
+  return props.build.value ? coreBuildText(props.build.value.build) : t('components.createCore.noStableBuild')
+})
 function changeFamily(event: Event) {
   version.value = ''
   family.value = (event.target as HTMLSelectElement).value as '' | CatalogFamily
@@ -44,28 +42,23 @@ function changeFamily(event: Event) {
       <label for="create-core-version">{{ t('components.createCore.minecraftVersion') }}</label>
       <select id="create-core-version" v-model="version" name="core-version" :aria-busy="coldVersions || undefined"
         required :disabled="disabled || !versions?.value?.length">
-        <option value="">{{ t('components.createCore.chooseVersion') }}</option>
+        <option value="">{{ t(coldVersions ? 'components.createCore.loadingVersions' : 'components.createCore.chooseVersion') }}</option>
         <option v-if="selectedUnavailable" :value="version" disabled>{{ version }}</option>
         <option v-for="candidate in versions?.value" :key="candidate" :value="candidate">{{ candidate }}</option>
       </select>
-      <InitialQueryProgress v-if="visibleProgress === 'versions'" id="catalog-version-progress" :label="t('components.createCore.loadingVersions')" />
-      <p v-else-if="versions?.value?.length === 0" class="hint" role="status">{{ t('components.createCore.noVersions') }}</p>
+      <p v-if="versions?.value?.length === 0" class="hint" role="status">{{ t('components.createCore.noVersions') }}</p>
       <p v-else-if="selectedUnavailable" class="form-error" role="status">{{ t('components.createCore.versionGone') }}</p>
       <div v-if="versions?.failed" class="catalog-error">
         <p class="form-error" role="status">{{ t('components.createCore.versionsFailed') }}</p>
         <OperationButton :label="t('components.createCore.retryVersions')" :busy-label="t('components.createCore.retryingVersions')" :busy="versions.manual" :disabled="disabled"
           @click="emit('retryVersions')" />
       </div>
-      <template v-if="version && !selectedUnavailable">
-        <InitialQueryProgress v-if="visibleProgress === 'build'" id="catalog-build-progress" :label="t('components.createCore.checkingBuild')" />
-        <p v-else-if="build?.value" class="catalog-build">{{ t('components.createCore.latestBuild') }} <strong>{{ coreBuildText(build.value.build) }}</strong></p>
-        <p v-else-if="build?.value === null" class="hint" role="status">{{ t('components.createCore.noStableBuild') }}</p>
-        <div v-if="build?.failed" class="catalog-error">
-          <p class="form-error" role="status">{{ t('components.createCore.buildFailed') }}</p>
-          <OperationButton :label="t('components.createCore.retryBuild')" :busy-label="t('components.createCore.retryingBuild')" :busy="build.manual" :disabled="disabled"
-            @click="emit('retryBuild')" />
-        </div>
-      </template>
+      <p class="catalog-build" :aria-busy="coldBuild || undefined">{{ t('components.createCore.latestBuild') }} <strong>{{ buildText }}</strong></p>
+      <div v-if="version && !selectedUnavailable && build?.failed" class="catalog-error">
+        <p class="form-error" role="status">{{ t('components.createCore.buildFailed') }}</p>
+        <OperationButton :label="t('components.createCore.retryBuild')" :busy-label="t('components.createCore.retryingBuild')" :busy="build.manual" :disabled="disabled"
+          @click="emit('retryBuild')" />
+      </div>
     </template>
   </div>
 </template>

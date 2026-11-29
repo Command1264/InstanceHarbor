@@ -167,7 +167,6 @@ export const componentsMessages = {
   'components.createCore.versionsFailed': ['無法讀取官方版本清單。', 'Could not load the official version list.'],
   'components.createCore.retryVersions': ['重試讀取版本', 'Retry loading versions'],
   'components.createCore.retryingVersions': ['正在讀取版本', 'Loading versions'],
-  'components.createCore.checkingBuild': ['正在核對穩定建置', 'Checking the stable build'],
   'components.createCore.latestBuild': ['最新穩定建置', 'Latest stable build'],
   'components.createCore.noStableBuild': ['這個版本沒有可下載的穩定建置，請另選版本。', 'This version has no downloadable stable build. Choose another version.'],
   'components.createCore.buildFailed': ['無法核對官方建置。', 'Could not check the official build.'],
