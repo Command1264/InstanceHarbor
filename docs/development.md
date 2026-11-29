@@ -1,7 +1,6 @@
 # InstanceHarbor Windows 1.2.0
 
 新候選使用 `packaging/build-product.ps1` 建置並核對內嵌 Vite 資產；`scripts/launch-product.ps1` 只開啟本次已核對的隔離 Agent 工作區。
-舊的 `preview/` 與無框架 `index.html` 保留為純模擬對照，不會自動切換到真實控制。
 
 本專案是 Windows 第一版功能候選。Vue／Tauri 與 PowerShell 呼叫的 Rust CLI 使用相同的 Rust 管理入口。分開執行的 Rust Host 持有 Java 的標準輸入與日誌。GUI 或 CLI 退出後，Host 仍能持有原程序。重新核對使用 run ID、PID、Windows 程序建立時間和本機 TCP 監聽者。正常停止經有期限的 Named Pipe，驗證雙方程序身分。重啟需先確認原 Java 和 Host 退出、正常結束且埠已釋放。
 
@@ -1183,7 +1182,7 @@ cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --features de
 | 主視窗與原生 Console 檢視器視窗的標題列、工作列、Alt+Tab | `build.rs` 把同一個 ICO 寫進 `TAURI_CONFIG` 的 `bundle.icon`；`main.rs` 的 `tauri_context()` 是唯一的 `generate_context!`，兩種視窗都用它的預設視窗圖示 |
 | Manager 系統匣 | `manager_tray.rs` 以 `app_icon::resource_id()` 讀執行檔資源 |
 | 捷徑、解除安裝清單 | 指向執行檔，顯示執行檔資源 |
-| 側欄品牌圖（GUI 與 `preview/`） | `vite.config.ts` 的 `brandLogoAlias` 依 Vite mode 讀 manifest，元件只匯入 `@brand-logo` |
+| 側欄品牌圖 | `vite.config.ts` 的 `brandLogoAlias` 依 Vite mode 讀 manifest，元件只匯入 `@brand-logo` |
 | 建置檢查與紅色圖產生 | `packaging/verify-app-icon.ps1 -Channel`、`packaging/build-product.ps1`、`packaging/generate-development-icons.py` 讀 manifest |
 | Setup 安裝程式圖示 | 例外：Setup 只建置正式版，`packaging/windows-setup.nsi` 仍直接寫藍色 ICO |
 
@@ -1414,32 +1413,7 @@ Host 收到停止要求後先排隊，等 Paper 的啟動日誌出現 Done 才�
 隔離驗證會暫停自己建立的 Paper Java 程序，讓正常停止保持等待，以便確認焦點、取消、深淺色及強制停止。驗收時可在隔離 Paper 啟動中按「正常停止」，再點「緊急停止」，先取消一次，再重新確認。若 Paper 在確認前已正常停止，應回到已停止。
 
 
-## Vue 瀏覽器預覽與對照
-
-使用已安裝的 Node.js，從 repository 根目錄執行：
-
-```powershell
-npm ci --offline --no-audit --no-fund
-npm run preview:vue -- --port 4176 --strictPort
-```
-
-- Vue 版位於 `http://127.0.0.1:4176/preview/`。
-- 無框架版位於 `http://127.0.0.1:4176/preview/legacy.html`。來源是原有的 `docs/design/wireframe/index.html`，原檔維持不變。
-  這個頁面與其他審查參考（例如 `activity-review.html`、`settings-inventory.html`）只保留在維護者的私人封存，公開 repository 沒有收錄。
-  預覽伺服器與 `npm run build:preview` 只提供 `docs/design/wireframe/` 中實際存在的檔案，缺少的頁面連結會無法開啟。
-- `npm run build:preview` 將兩個入口輸出至 `dist-preview`，可用本機靜態 HTTP 伺服器開啟。既有 Tauri 建置入口仍是 `index.html`。
-
-Vue 元件負責預覽殼、實例表格與詳情、設定版面、操作紀錄、共用對話框、Java 選擇與核心維護。複雜表單、精靈的部分內容與模擬控制器仍以既有預覽流程為基礎，並經由共用的頁面與對話框邊界接入。生命週期佇列獨立於 Vue 元件。這些保留的相容區域可逐步替換為有型別的欄位與元件。
-
-所有資料都是模擬。使用者主動匯出時，瀏覽器只下載紀錄摘要。操作紀錄會保留在同一分頁的工作階段儲存空間，重開頁面會將當時尚未確認的工作保留為待核對紀錄。前次工作不會重送。兩版的參考操作包含選取、設定草稿、建立與匯入、移除後再匯入、核心維護、批次操作與停止。新版單台正常停止直接送出模擬要求，等待期間可用紅字緊急停止並另行確認。Play 的示範埠對齊已整合的登記表。保留期限和 CSV 的完整流程仍由操作紀錄的補充示意頁提供。
-
-Agent 瀏覽器檢查從 repository 根目錄執行：
-
-```powershell
-node docs/design/wireframe/verify-browser.cjs http://127.0.0.1:4176/preview/
-```
-
-測試使用獨立 Chrome 設定檔，報告與畫面輸出至 `artifacts/v2-vue-preview-validation`。Windows 原生標題列、DPI、輔助技術與真實服務行為屬後續驗證。
+## 伺服器後台
 
 ### 伺服器後台（預設開啟）
 

@@ -66,7 +66,7 @@ const baseMessages = {
   'connection.disconnected': ['管理服務：無法連線', 'Management service: Disconnected'],
   'connection.preferencesStale': ['無法重新讀取外觀設定，保留上次設定', 'Could not reload appearance settings. Keeping the last settings.'],
   'connection.preferencesMissing': ['外觀設定尚未讀取', 'Appearance settings are unavailable'],
-  'connection.desktopRequired': ['請使用 InstanceHarbor 桌面程式。設計預覽位於 preview/。', 'Use the InstanceHarbor desktop app. The design preview is available in preview/.'],
+  'connection.desktopRequired': ['請使用 InstanceHarbor 桌面程式。', 'Use the InstanceHarbor desktop app.'],
   'creation.checking': ['正在核對建立條件', 'Checking creation requirements'],
   'creation.downloadingCore': ['正在下載伺服器核心', 'Downloading the server core'],
   'creation.downloadingMojang': ['正在取得 Mojang 伺服器檔案', 'Fetching Mojang server files'],

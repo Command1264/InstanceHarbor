@@ -77,7 +77,7 @@ cargo fetch --manifest-path src-tauri/Cargo.toml
 執行測試：
 
 ```powershell
-node --test src/*.test.mjs preview/*.test.mjs
+node --test src/*.test.mjs
 npx vue-tsc --noEmit -p tsconfig.json
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```

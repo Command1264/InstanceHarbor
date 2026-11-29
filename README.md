@@ -77,7 +77,7 @@ The development build uses its own data folder, `%LOCALAPPDATA%\InstanceHarbor D
 Run the tests:
 
 ```powershell
-node --test src/*.test.mjs preview/*.test.mjs
+node --test src/*.test.mjs
 npx vue-tsc --noEmit -p tsconfig.json
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
