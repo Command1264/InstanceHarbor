@@ -47,6 +47,9 @@ type CreationDefaults = { parent: string | null; revision: string }
 // The rail's update hint opens this page on "About and updates".
 const tab=ref<Tab>(props.instance?'java':updateTabRequested.value?'about':'appearance')
 updateTabRequested.value=false
+// Each tab and each server's settings open at the top, not where the last one was left.
+const settingsScroll=ref<{viewport?:HTMLDivElement}>()
+watch([tab,()=>props.instance],()=>void nextTick(()=>{const view=settingsScroll.value?.viewport;if(view){view.scrollTop=0;view.scrollLeft=0}}))
 const saving=ref(false), message=ref(''), error=ref('')
 // Remember which text was shown as saved or failed, so a language change cannot break the comparison.
 const savedText=ref(''), failureText=ref('')
@@ -1160,7 +1163,7 @@ void load()
     <div class="settings-layout"><nav class="settings-nav" :aria-label="t('settings.category')">
       <template v-if="instance"><button :aria-current="tab==='java'?'page':undefined" @click="switchTab('java')">{{ t('settings.java') }}</button><button :aria-current="tab==='restart'?'page':undefined" @click="switchTab('restart')">{{ t('settings.restart') }}</button><button :aria-current="tab==='autorestart'?'page':undefined" @click="switchTab('autorestart')">{{ t('settings.autoRestart') }}</button><button :aria-current="tab==='world'?'page':undefined" @click="switchTab('world')">{{ t('settings.world') }}</button><button :aria-current="tab==='core'?'page':undefined" @click="switchTab('core')">{{ t('settings.core') }}</button></template>
       <template v-else><button :aria-current="tab==='appearance'?'page':undefined" @click="switchTab('appearance')">{{ t('appearance.title') }}</button><button :aria-current="tab==='global-java'?'page':undefined" @click="switchTab('global-java')">{{ t('management.globalJava') }}</button><button :aria-current="tab==='test-admins'?'page':undefined" @click="switchTab('test-admins')">{{ t('settingsPage.testAdmins') }}</button><button :aria-current="tab==='initialization'?'page':undefined" @click="switchTab('initialization')">{{ t('settings.initialization') }}</button><button :aria-current="tab==='scan'?'page':undefined" @click="switchTab('scan')">{{ t('settings.scan') }}</button><button :aria-current="tab==='creation'?'page':undefined" @click="switchTab('creation')">{{ t('settingsPage.creationTab') }}</button><button :aria-current="tab==='cores'?'page':undefined" @click="switchTab('cores')">{{ t('settings.coresTab') }}</button><button :aria-current="tab==='cache'?'page':undefined" @click="switchTab('cache')">{{ t('components.cache.heading') }}</button><button :aria-current="tab==='about'?'page':undefined" @click="switchTab('about')">{{ t('components.about.heading') }}</button></template>
-      </nav><OverlayScroll class="settings-scroll" :label="t('settings.content')"><section class="sheet" :aria-busy="saving">
+      </nav><OverlayScroll ref="settingsScroll" class="settings-scroll" :label="t('settings.content')"><section class="sheet" :aria-busy="saving">
       <OperationButton v-if="preferencesTab && connected && (preferencesConflict || !preferencesReady || error)"
         :label="t('action.retryRead')" :busy-label="t('activity.loading')" :busy="retryingRead" @click="retrySettings()" />
       <fieldset class="settings-fields" :disabled="saving || (!connected && tab!=='about') || (preferencesTab && !preferencesLoaded)">

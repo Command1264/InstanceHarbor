@@ -50,6 +50,9 @@ async function openCore(name: string) {
   coreDialog.value?.open()
 }
 const route=ref<Route>('instances'), settingsName=ref<string>()
+// A page opened from the main menu starts at the top.
+const viewElement=ref<HTMLElement>()
+watch([route,settingsName],()=>void nextTick(()=>{if(viewElement.value){viewElement.value.scrollTop=0;viewElement.value.scrollLeft=0}}))
 const rows=ref<Instance[]>([])
 const listLoaded=ref(false)
 const listReading=ref(false)
@@ -1201,7 +1204,7 @@ onUnmounted(()=>{clearRefreshFeedback();document.removeEventListener('contextmen
 <template>
   <a class="skip" href="#view">{{ t('skip.main') }}</a>
   <div class="app"><aside class="rail"><div class="brand"><img :src="brandLogo" width="16" height="16" alt=""><span class="brand-name" :title="productTitle(channelInfo)">{{ channelInfo?.channel ?? 'InstanceHarbor' }}<span v-if="channelInfo?.workspace" class="brand-workspace"><span class="sr-only"> — </span>{{ channelInfo.workspace }}</span></span></div><button v-if="updateStatus?.update" type="button" class="update-hint" :aria-label="t('components.update.hintLabel',{version:updateStatus.update.version})" @click="openUpdateSettings">{{ t('components.update.hint',{version:updateStatus.update.version}) }}</button><nav :aria-label="t('nav.main')"><button :aria-current="route==='instances'?'page':undefined" @click="navigate('instances')">{{ t('nav.instances') }}</button><button :aria-current="route==='activity'?'page':undefined" @click="navigate('activity')">{{ t('nav.activity') }}</button><button :aria-current="route==='settings'&&!settingsName?'page':undefined" @click="navigate('settings')">{{ t('nav.settings') }}</button></nav></aside>
-    <main id="view" :class="{'route-settings':route==='settings'}"><div v-if="!nativeBridge" class="notice error" role="alert">{{ t('app.bridgeNotice') }}</div>
+    <main id="view" ref="viewElement" :class="{'route-settings':route==='settings'}"><div v-if="!nativeBridge" class="notice error" role="alert">{{ t('app.bridgeNotice') }}</div>
       <aside v-if="route==='instances' && (registryIssues.length || listUnavailable)" class="registry-notice" role="status">
         <p v-if="listUnavailable">{{ listUnavailable }}</p>
         <template v-else>

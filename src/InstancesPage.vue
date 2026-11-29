@@ -206,6 +206,9 @@ const consoleTargets = computed(() => chosen.value.filter(canOpenConsole))
 function consoleText(row: Instance) { return row.console && canStop(row) ? consoleSummary(row.console) : '--' }
 const consoleHint = computed(() => t('instances.consoleHint'))
 const single = computed(() => chosen.value.length === 1 ? chosen.value[0] : undefined)
+// The detail panel shows another server's details from the top, not at the previous server's position.
+const detailScroll = ref<{ viewport?: HTMLDivElement }>()
+watch(() => selected.value.join(','), () => void nextTick(() => { const view = detailScroll.value?.viewport; if (view) { view.scrollTop = 0; view.scrollLeft = 0 } }))
 const currentMeta = computed(() => single.value && metaByName.value.get(single.value.name))
 const diagnosticProxies = computed(() => props.meta.filter(item => item.core?.family?.toLowerCase() === 'velocity').map(item => item.name))
 function isQueued(row:Instance){return row.state==='Stopped' && !!props.queuedNames?.has(row.name)}
@@ -338,7 +341,7 @@ function canSubmitBatch(action:'start'|'stop'|'restart', rows:Instance[]) {
           </td><td class="number">{{ row.port }}</td><td><span class="badge" :class="stateClass(row)">{{ displayState(row) }}</span><span v-if="row.stateIssue" class="sub">{{ stateIssueText(row) }}</span></td><td>{{ recentByName.get(row.name) ? `${actionName(recentByName.get(row.name)!.action)} · ${jobStateName(recentByName.get(row.name)!.state)}` : t('instances.noActions') }}</td>
         </tr></template></template></tbody></table><InitialQueryProgress v-if="initialLoading" centered :label="t('instances.loadingList')" /></OverlayScroll><div v-else class="empty list-empty"><p>{{ !loaded ? t('instances.emptyNotLoaded') : rows.length ? t('instances.emptyNoMatch') : t('instances.emptyNone') }}</p><div v-if="loaded && !rows.length" class="actions"><button class="primary" type="button" :disabled="!connected" @click="emit('create')">{{ t('instances.createInstance') }}</button><button type="button" :disabled="!connected" @click="emit('add-management-folder')">{{ t('management.add') }}</button></div></div>
     </section>
-    <aside class="detail-panel" :aria-label="t('instances.detailLabel')"><OverlayScroll class="detail-scroll" :label="t('instances.detailContentLabel')"><div class="detail-content">
+    <aside class="detail-panel" :aria-label="t('instances.detailLabel')"><OverlayScroll ref="detailScroll" class="detail-scroll" :label="t('instances.detailContentLabel')"><div class="detail-content">
       <template v-if="chosen.length > 1"><h2>{{ t('instances.selectedHeading', { count: chosen.length }) }}</h2>
         <div class="detail-actions">
           <button :class="{primary:canSubmitBatch('start',chosen)}" :disabled="!canSubmitBatch('start',chosen)" @click="emit('batch-action','start',batchRows('start',chosen))">{{ t('instances.startSelected',{count:batchCount('start',chosen)}) }}</button>
