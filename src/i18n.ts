@@ -155,6 +155,7 @@ const baseMessages = {
   'appearance.selectionOpacity': ['清單選取底色不透明度', 'List selection opacity'],
   'appearance.selectionOpacityValue': ['不透明度百分比', 'Opacity percentage'],
   'settings.coresTab': ['伺服器核心', 'Server cores'],
+  'settings.corePrefetchLabel': ['核心更新', 'Core updates'],
   'settings.corePrefetch': ['預先下載 Minecraft 伺服器核心更新', 'Download Minecraft server core updates in advance'],
   'settings.corePrefetchHint': ['在背景把 Paper、Purpur、Velocity 的新核心 JAR 下載到本工作區，更新核心時不必等下載。不會更新 InstanceHarbor 本身。', 'Downloads new Paper, Purpur and Velocity core JARs into this workspace in the background, so core updates do not wait for the download. It does not update InstanceHarbor itself.'],
   'settings.corePrefetchUnavailable': ['目前無法核對已儲存的核心更新設定。', 'Could not verify the saved core update settings.'],

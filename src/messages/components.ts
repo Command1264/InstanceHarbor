@@ -32,6 +32,7 @@ export const componentsMessages = {
   'components.update.channel': ['更新通道', 'Update channel'],
   'components.update.channelStable': ['正式版', 'Releases'],
   'components.update.channelPrerelease': ['預發行版（包含正式版）', 'Prereleases and releases'],
+  'components.update.autoCheckLabel': ['自動檢查', 'Automatic check'],
   'components.update.autoCheck': ['啟動時自動檢查更新（最多每 24 小時一次）', 'Check for updates when InstanceHarbor starts (at most once every 24 hours)'],
   'components.update.latest': ['最新版本', 'Latest version'],
   'components.update.available': ['有新版本 {version}', 'Version {version} is available'],

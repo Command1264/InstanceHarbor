@@ -1506,13 +1506,13 @@ void load()
       <template v-else-if="tab==='cores'">
         <h2>{{ t('settings.coresTab') }}</h2>
         <p v-if="!preferencesReady" class="form-error" role="alert">{{ t('settings.corePrefetchUnavailable') }}</p>
-        <div class="field"><span></span><div class="editor"><label class="check"><input v-model="corePrefetch" type="checkbox" name="core-prefetch" aria-describedby="core-prefetch-hint"> {{ t('settings.corePrefetch') }}</label><small id="core-prefetch-hint" class="hint">{{ t('settings.corePrefetchHint') }}</small></div></div>
+        <div class="field"><span>{{ t('settings.corePrefetchLabel') }}</span><div class="editor"><label class="check"><input v-model="corePrefetch" type="checkbox" name="core-prefetch" aria-describedby="core-prefetch-hint"> {{ t('settings.corePrefetch') }}</label><small id="core-prefetch-hint" class="hint">{{ t('settings.corePrefetchHint') }}</small></div></div>
       </template>
       <AboutPanel v-else-if="tab==='about'" :time-format="preferences.timeFormat" :connected="connected">
         <section class="update-settings" aria-labelledby="update-settings-heading">
           <h3 id="update-settings-heading">{{ t('components.update.settingsHeading') }}</h3>
           <div class="field"><label for="update-channel">{{ t('components.update.channel') }}</label><div class="editor"><select id="update-channel" v-model="updateChannel" :disabled="!updateLoaded"><option value="stable">{{ t('components.update.channelStable') }}</option><option value="prerelease">{{ t('components.update.channelPrerelease') }}</option></select></div></div>
-          <div class="field"><span></span><label class="check"><input v-model="updateAutoCheck" type="checkbox" :disabled="!updateLoaded"> {{ t('components.update.autoCheck') }}</label></div>
+          <div class="field"><span>{{ t('components.update.autoCheckLabel') }}</span><label class="check"><input v-model="updateAutoCheck" type="checkbox" :disabled="!updateLoaded"> {{ t('components.update.autoCheck') }}</label></div>
         </section>
       </AboutPanel>
       <template v-else><h2>{{ t('settings.core') }}</h2><button v-if="instance" type="button" :disabled="!connected" @click="emit('core',instance)">{{ t('settingsPage.openCoreMaintenance') }}</button></template>
