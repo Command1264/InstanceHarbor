@@ -173,27 +173,3 @@ pub(super) fn verify_staged(directory: &Path, profile: &CoreProfile, manifest: &
     }
     Ok(())
 }
-
-
-pub(super) fn dispatch(verb: &str) -> Option<Result<Value>> {
-    match verb {
-        "admin-install" | "admin-verify" => Some(Err("FixedTestAdministratorUnavailable".into())),
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn public_build_refuses_fixed_administrator_actions() {
-        for verb in ["admin-install", "admin-verify"] {
-            assert_eq!(
-                dispatch(verb).unwrap().unwrap_err(),
-                "FixedTestAdministratorUnavailable"
-            );
-        }
-        assert!(dispatch("prepare").is_none());
-    }
-}

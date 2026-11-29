@@ -973,7 +973,6 @@ impl Console {
         &self,
         run: &Run,
         log: File,
-        recovery: Option<Arc<Mutex<super::host_recovery::Gate>>>,
     ) -> Result<()> {
         let Some(Output::Pty(console)) = &self.output else {
             return Err("ConsoleViewerUnsupported".into());
@@ -1044,10 +1043,7 @@ impl Console {
             };
             let result = host_pipe::serve_local_with(
                 &pipe_name,
-                |peer, image| match &recovery {
-                    Some(gate) => gate.lock().is_ok_and(|gate| gate.console_authorizes(peer, image)),
-                    None => expected.iter().any(|path| path == image),
-                },
+                |_, image| expected.iter().any(|path| path == image),
                 || ready.send(()).map_err(io::Error::other),
                 |request| match respond(request) {
                     Ok(value) => json!({"result":value}).to_string(),

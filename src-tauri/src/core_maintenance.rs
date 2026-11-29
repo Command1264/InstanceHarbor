@@ -1467,16 +1467,8 @@ mod tests {
         let mut peer = target.config.clone();
         peer.name = "peer".into();
         save(&record_path(&fixture.0, "peer"), &peer).unwrap();
-        let script = format!("$f=[IO.File]::Open('{}','Open','Read','ReadWrite'); Start-Sleep 30", peer_jar.display());
-        let mut child = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).spawn().unwrap();
-        let mut seen = false;
-        for _ in 0..100 {
-            if core_artifact::holders(&target.jar()).unwrap().iter().any(|(pid, _)| *pid == child.id()) {
-                seen = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
+        let child = core_artifact::tests::Holder::hold(&peer_jar);
+        let seen = core_artifact::holders(&target.jar()).unwrap().iter().any(|(pid, _)| *pid == child.id());
         let unknown = core_artifact::assert_unused(&fixture.0, &target.jar());
         let runs = fixture.0.join("runs").join("peer");
         fs::create_dir_all(&runs).unwrap();
@@ -1484,8 +1476,7 @@ mod tests {
         save(&runs.join("identity.json"), &run).unwrap();
         let shared = core_artifact::assert_unused(&fixture.0, &target.jar());
         let own = core_artifact::assert_unused(&fixture.0, &peer_jar);
-        child.kill().unwrap();
-        child.wait().unwrap();
+        drop(child);
         assert!(seen, "another name of the file is reported");
         assert_eq!(unknown.unwrap_err(), "CoreInUse", "an unknown holder still counts");
         shared.unwrap();

@@ -26,7 +26,7 @@ export interface Instance {
 }
 export interface CoreIdentity { state: 'known' | 'unknown'; family?: string; minecraft?: string; build?: string; label?: string; reason?: string; unverified?: boolean; offline?: boolean; /** #62: instances naming the same shared core file. */ sharedUsers?: number }
 export interface InstanceMeta { name: string; java: string; port: number; path: string; core?: CoreIdentity; managementDiscovered?: boolean }
-export interface Preferences { theme: 'system' | 'light' | 'dark'; pins: string[]; selectionColor?: SelectionColorPreference; selectionOpacity?: number; language?: LanguagePreference; pathSeparator?: 'forward' | 'native'; timeFormat?: TimeFormat; consoleTitleTemplate?: string; consoleTitleOverrides?: Record<string,string>; corePrefetch?: boolean; fastOpen?: boolean }
+export interface Preferences { theme: 'system' | 'light' | 'dark'; pins: string[]; selectionColor?: SelectionColorPreference; selectionOpacity?: number; language?: LanguagePreference; pathSeparator?: 'forward' | 'native'; timeFormat?: TimeFormat; consoleTitleTemplate?: string; corePrefetch?: boolean; fastOpen?: boolean }
 export interface PreferencesSnapshot { preferences: Preferences; revision: string }
 export type { RegistryIssue } from './registry-issues.ts'
 export interface InstanceSnapshot extends Omit<Presentation, 'preferences'> { rows: Instance[]; issues: RegistryIssue[] }
@@ -287,6 +287,7 @@ export function errorText(error: unknown) {
   if (raw.includes('JavaProbe')) return tr('manager.error.javaProbe')
   if (raw.includes('InstanceNotConfirmedStopped')) return tr('manager.error.instanceNotConfirmedStopped')
   if (raw.includes('ResultUnconfirmed') || raw.includes('StopResultUnconfirmed')) return tr('manager.error.resultUnconfirmed')
+  if (raw.includes('HostRestartRequired')) return tr('manager.error.hostRestartRequired')
   if (raw.includes('RunUnconfirmed')) return tr('manager.error.runUnconfirmed')
   if (raw.includes('StartIntentChanged')) return tr('manager.error.startIntentChanged')
   if (raw.includes('AlreadyManaged')) return tr('manager.error.alreadyManaged')

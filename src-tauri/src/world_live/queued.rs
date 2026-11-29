@@ -413,12 +413,7 @@ fn submit(
                         target
                             .assert_same_run(root)
                             .map_err(|_| "WorldRunNotReady")?;
-                        host_pipe::request_world_command(
-                            root,
-                            name,
-                            &target.run,
-                            &field.set_line(value),
-                        )
+                        host_pipe::request_world_command(&target.run, &field.set_line(value))
                     },
                 )?;
             }

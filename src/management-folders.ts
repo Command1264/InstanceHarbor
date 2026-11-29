@@ -4,7 +4,7 @@ export function pickManagementFolder(current: string): Promise<string | null> {
   return invoke<string | null>('pick_management_folder', { current })
 }
 
-export type FilePickerKind = 'jar' | 'java' | 'json' | 'any' | 'recovery' | 'save-recovery'
+export type FilePickerKind = 'jar' | 'java' | 'json' | 'any'
 
 export function pickFile(current: string, kind: FilePickerKind): Promise<string | null> {
   return invoke<string | null>('pick_file', { current, kind })

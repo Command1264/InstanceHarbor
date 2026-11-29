@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The update result rows shared by "App updates" and "About" (#65).
+// The update result rows of "About and updates" (#65, #98).
 import { computed, onMounted, ref } from 'vue'
 import { formatDisplayTime, useAppLanguage, type TimeFormat } from '../i18n'
 import { nativeBridge } from '../manager'
@@ -70,7 +70,7 @@ async function confirmInstall() {
   <div class="field"><span class="update-label">{{ t('components.update.latest') }}</span><div class="editor">
     <span class="update-value" data-update-result>{{ result }}</span>
     <small v-if="asset" class="hint">{{ asset }}</small>
-    <div class="actions">
+    <div class="actions update-actions">
       <OperationButton class="primary" data-update-action :label="actionLabel" :busy-label="busyLabel" :busy="!!updateBusy"
         :disabled="!action || !nativeBridge || connected === false || updateChecking" @click="run" />
       <button type="button" :disabled="!updateStatus?.update" @click="updateStatus?.update && openUpdateRelease(updateStatus.update.tag)">{{ t('components.update.openRelease') }}</button>
@@ -98,4 +98,7 @@ async function confirmInstall() {
 .update-label { font-size: .875rem; font-weight: 500; }
 .update-value { overflow-wrap: anywhere; }
 .editor .form-error { margin: 0; }
+/* The three buttons share the widest one's width. "Check now" keeps room for its busy label, so
+   without this it alone is wider than the others (#98). */
+.update-actions { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; justify-self: start; }
 </style>

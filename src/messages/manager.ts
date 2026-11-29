@@ -105,6 +105,7 @@ export const managerMessages = {
   'manager.error.javaProbe': ['無法完成 Java 執行驗證。請檢查路徑、權限與版本後重試。', 'Could not complete the Java run check. Check the path, permissions, and version, then try again.'],
   'manager.error.instanceNotConfirmedStopped': ['實例尚未確認為已停止。請重新核對狀態後再試。', 'The instance is not confirmed stopped. Check its state again, then try again.'],
   'manager.error.resultUnconfirmed': ['操作結果未確認。請查看工作紀錄與目前工作階段。', 'The operation result is unconfirmed. See the activity log and the current session.'],
+  'manager.error.hostRestartRequired': ['這台伺服器由 InstanceHarbor 1.1.0 以前的版本啟動，並綁定了已移除的復原金鑰，目前的版本無法控制它。請用啟動它的舊版正常停止，或在伺服器主控台輸入 stop，之後再用目前的版本重新啟動。', 'This server was started by InstanceHarbor 1.1.0 or earlier and is bound to the removed recovery key, so this version cannot control it. Stop it with the version that started it, or type stop in its server console, then restart it with this version.'],
   'manager.error.runUnconfirmed': ['工作階段身分無法確認或已改變。請重新核對實例狀態。', 'The session identity cannot be confirmed or has changed. Check the instance state again.'],
   'manager.error.startIntentChanged': ['啟動前的工作階段或強制停止狀態已改變。請重新核對實例後再試。', 'The session or force-stop state changed before starting. Check the instance again, then try again.'],
   'manager.error.alreadyManaged': ['此實例已在管理清單中。請重新核對清單。', 'This instance is already in the management list. Check the list again.'],

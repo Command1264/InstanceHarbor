@@ -45,11 +45,21 @@ test('ihctl --version keeps the prefix scripts/launch-development.ps1 matches', 
   assert.match(read('../src-tauri/src/about.rs'), /format!\("\{title\} CLI \{VERSION\} \(\{COMMIT\}\)"\)/)
 })
 
-test('the About tab has no save or restore buttons', () => {
+test('About and updates saves only the update settings through the footer (#98)', () => {
   const page = read('./SettingsPage.vue')
   const footer = page.match(/<div[^>]*class="settings-footer"[^>]*>/)
   assert.ok(footer, 'SettingsPage must render the settings footer')
-  assert.match(footer[0], /v-if="tab!=='about'[ "&]/)
+  assert.doesNotMatch(footer[0], /tab!=='about'/)
+  // The draft of the tab is the update channel and automatic check, so the about rows never make it dirty.
+  assert.match(page, /tab\.value==='about'\?\{channel:updateChannel\.value,autoCheck:updateAutoCheck\.value\}:/)
+  assert.match(page, /'cores'\?corePrefetch\.value:/)
+  // The rail's update hint still opens the merged tab.
+  assert.match(page, /updateTabRequested\.value=false;switchTab\('about'\)/)
+  const panel = read('./components/AboutPanel.vue')
+  assert.equal(panel.match(/<AppUpdatePanel[ >]/g)?.length, 1, 'the latest version and last check appear once')
+  assert.ok(panel.indexOf('components.about.workspace') < panel.indexOf('<AppUpdatePanel'))
+  assert.ok(panel.indexOf('<AppUpdatePanel') < panel.indexOf('components.about.author'))
+  assert.ok(panel.indexOf('components.about.license') < panel.indexOf('<slot'))
 })
 
 test('the product title names the development workspace like the backend does', () => {

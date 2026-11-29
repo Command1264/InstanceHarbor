@@ -1,7 +1,6 @@
-# InstanceHarbor Windows 1.2.0
+# InstanceHarbor Windows 1.3.0
 
 新候選使用 `packaging/build-product.ps1` 建置並核對內嵌 Vite 資產；`scripts/launch-product.ps1` 只開啟本次已核對的隔離 Agent 工作區。
-舊的 `preview/` 與無框架 `index.html` 保留為純模擬對照，不會自動切換到真實控制。
 
 本專案是 Windows 第一版功能候選。Vue／Tauri 與 PowerShell 呼叫的 Rust CLI 使用相同的 Rust 管理入口。分開執行的 Rust Host 持有 Java 的標準輸入與日誌。GUI 或 CLI 退出後，Host 仍能持有原程序。重新核對使用 run ID、PID、Windows 程序建立時間和本機 TCP 監聽者。正常停止經有期限的 Named Pipe，驗證雙方程序身分。重啟需先確認原 Java 和 Host 退出、正常結束且埠已釋放。
 
@@ -135,7 +134,7 @@ repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.h
 | 資料夾 | 內容 |
 | --- | --- |
 | `packaging/` | 建置、核對與封裝：`build-product.ps1` 與它呼叫的 `resolve-npm.ps1`、`verify-no-local-paths.ps1`、`verify-app-icon.ps1`、`provision-console-runtime.ps1`、`save-release-symbols.ps1`；ConPTY 釘選紀錄 `console-runtime.json`；開發版圖示 `generate-development-icons.py`；發行封裝 `pack-windows.ps1`、`install-windows.ps1`、`pack-windows-setup.ps1`、`prepare-windows-notices.py`；CI 的封裝檢查 `verify-ci-package.ps1`；Setup 的 NSIS 腳本 `windows-setup.nsi` 與 `windows-setup-*.nsh`；ZIP 內附的 `WINDOWS-GETTING-STARTED.txt`；上游授權原文 `windows-upstream-notices/`。 |
-| `scripts/` | 啟動與維運：`launch-development.ps1`（`npm run dev`）、`launch-acceptance.ps1`、`launch-product.ps1`、`manage-recovery-backup.ps1`（#96 第 2 階段移除）。 |
+| `scripts/` | 啟動與維運：`launch-development.ps1`（`npm run dev`）、`launch-acceptance.ps1`、`launch-product.ps1`。 |
 | `tests/` | 自動化測試的輔助檔與量測腳本，例如 `controlled-server.rs`、`verify-windows-setup-version.ps1`、`measure-*.ps1`。 |
 | `tests/acceptance/` | 需要真實程序、原生視窗或伺服器 JAR 的手動驗收腳本，見下一節。 |
 | `src/vendor/xterm/` | 原生後台視窗載入的 xterm.js 與 Unicode graphemes add-on，以及兩者的授權檔。 |
@@ -156,7 +155,7 @@ repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.h
 | `verify-native-console.ps1 -Mode Fixture` | 原生後台視窗（xterm）的顯示與輸入；先核對 `-Runtime` 的 ConPTY 雜湊 | 證據資料夾必須是 `.evidence/native-console-<id>`；呼叫 `verify-resident-manager.ps1 -PrepareOnly` 與 `verify-native-console-window.mjs`。`-Mode Paper` 依賴已不存在的 `verify-resident-paper.ps1`，目前無法使用。已知問題：fixture 輸出 `Done` 後狀態沒有轉為 Listening，腳本在等待 150 秒後以 `ConPTY server not ready` 失敗 |
 | `verify-resident-manager.ps1` | 常駐 Manager、批次作業與故障注入（`-Fault`、`-MissingReceipt`、`-BatchLifecycle`） | 以 `tests/controlled-server.rs` 編譯測試替身，不需要伺服器 JAR；`-BatchLifecycle` 載入同資料夾的 `verify-batch-lifecycle.ps1` |
 | `verify-resident-batch-window.mjs` | GUI 的全部操作、多選重新啟動與重開後的工作紀錄 | 先執行 `verify-resident-manager.ps1 -PrepareOnly -Evidence <資料夾>`，再執行 `node tests/acceptance/verify-resident-batch-window.mjs <同一資料夾>` |
-| `verify-recovery-pin.ps1` | 復原金鑰 pin 的退場規則（#96 第 1 階段） | 測試替身；`-LegacyBinaryDirectory` 指定 1.1.0 以前的建置以驗證舊 run |
+| `verify-recovery-pin.ps1` | 復原金鑰移除後的控制規則（#96 第 2 階段） | 測試替身；`-LegacyBinaryDirectory` 指定 1.1.0 以前的建置以驗證舊版綁定金鑰的 run |
 | `verify-windows-package.ps1` | 便攜安裝器以真實執行檔與空工作區安裝、更新與回退 | `-FixtureRoot` 必須是新資料夾；舊版套件需同時提供 `-LegacyPackageSha256` |
 | `verify-windows-setup-scope.ps1` | Setup 的兩種安裝範圍（#38），在 Windows Sandbox 內，含 UAC | 已核對的發行版 ZIP、NSIS 3.13、測試替身 `-FakeServer`；`-Evidence` 必須是新資料夾。見「安裝範圍與位置」 |
 
@@ -530,6 +529,8 @@ $options = @{ proxy = 'diagnostics-velocity'; route = 'paper'; plugin = 'LuckPer
 
 同類核心超過一個時回報 `CoreArtifactAmbiguous`。插件放在 `plugins` 裡，不影響判斷。
 
+鎖定的 Velocity 核心雜湊 `db6be7e3…aaa` 對應官方的 `velocity-4.2.1-SNAPSHOT-38.jar`（build 38，stable）。檔名標示的 build 與此不同時，以雜湊為準。內建清單沒有的官方 build 會改用 PaperMC 官方清單核對。
+
 核心自述的內容在本機讀取，不需要網路，也不會執行核心：
 
 | 核心 | 讀取位置 | 取得的資訊 |
@@ -577,7 +578,7 @@ ZIP 目錄記錄每個項目的 CRC，任一項目內容改變都會使目錄改
 相同 SHA-256 的核心只存一份（#62）。新建立的實例與做過核心更新（含還原）的實例使用共用核心；既有實例不主動轉換。
 
 - **共用區**：工作區的 `shared-cores/<SHA-256>.jar`，設為唯讀。不跨工作區共用。
-- **實例資料夾**：核心 JAR 是共用區檔案的另一個檔名（NTFS hardlink），所以資料夾仍可單獨啟動，V1 回退、移交、移除管理與匯出不受影響。
+- **實例資料夾**：核心 JAR 是共用區檔案的另一個檔名（NTFS hardlink），所以資料夾仍可單獨啟動，移除管理與匯出不受影響。
   hardlink 共用唯讀屬性，所以實例資料夾裡的核心也是唯讀；要手動換核心時，請用核心維護。
 - **不同磁碟或連結失敗**：實例不在工作區所在的磁碟時直接複製，不放進共用區；建立連結失敗時，也改為一般（可寫入）複製。
 - **所有核心種類**都適用。共用依據是內容的 SHA-256 完全相同，不要求已向官方來源核對。
@@ -585,7 +586,7 @@ ZIP 目錄記錄每個項目的 CRC，任一項目內容改變都會使目錄改
   與 #112 一起運作：官方檔名改名時，新名稱同樣是共用檔的連結，舊名稱只是被刪除。備份 `before.jar` 仍是獨立的複本。
 - **啟動**：Host 以「允許讀取與刪除檔名、不允許寫入」開啟核心，直到 Java 結束。所以 A、B 共用同一份、B 執行中時，已停止的 A 仍可更新（只改 A 的檔名），而執行中的核心任何人都無法改寫。
   核心是共用檔（檔名超過一個）時，啟動前核對 SHA-256 與登記相同，不符就拒絕啟動（`SharedCoreDigestMismatch`）。
-- **使用中的判斷**：Windows Restart Manager 會把「透過另一個檔名開著同一份檔案」的程序也算進去。刪除伺服器資料、匯入與 V1 移交檢查核心是否使用中時，共用檔（檔名超過一個）不計入其他已登記實例目前仍存活的 Host 與 Java；這個資料夾自己的執行與其他程序仍會擋下（`CoreInUse`）。
+- **使用中的判斷**：Windows Restart Manager 會把「透過另一個檔名開著同一份檔案」的程序也算進去。刪除伺服器資料與匯入檢查核心是否使用中時，共用檔（檔名超過一個）不計入其他已登記實例目前仍存活的 Host 與 Java；這個資料夾自己的執行與其他程序仍會擋下（`CoreInUse`）。
 - **畫面**：詳細面板顯示「共用核心：N 台使用同一份」，N 是共用檔的檔名數量減去共用區自己那一個。
 - **清理**：檔名只剩共用區自己那一個、而且沒有程序開啟的檔案視為未使用，可在「清除快取」刪除。
 - 舊的隱藏實驗 `shared-core.enabled`（啟動時另外複製到 `shared-core/`）已移除；既有工作區留下的 `shared-core` 資料夾不再使用，可以手動刪除。
@@ -621,7 +622,7 @@ Spigot 沒有官方下載，要用 BuildTools 在本機建置，所以 InstanceH
 
 每次啟動前，登記的檔名不存在時，會依上述規則重新尋找並更新登記，例如 Velocity 換成檔名帶有新 build 的 JAR。新核心的雜湊與登記不同時，同家族的核心會被接受（離線時以未核對方式接受）；遊戲伺服器另外要求 Minecraft 版本相同，避免世界被意外升級。其他情況維持原本的錯誤，例如 `CoreArtifactChanged`。
 
-登記、匯入預覽與 V1 移交都會用 Windows Restart Manager 查詢哪些程式開著核心 JAR。其他程式（通常是仍在執行的伺服器）開著時回報 `CoreInUse`，不檢查 Port 也不登記。查詢只讀取，不會要求程式關閉。
+登記與匯入預覽都會用 Windows Restart Manager 查詢哪些程式開著核心 JAR。其他程式（通常是仍在執行的伺服器）開著時回報 `CoreInUse`，不檢查 Port 也不登記。查詢只讀取，不會要求程式關閉。
 
 自動登記需要伺服器核心 JAR 和同層設定；核心未核對時會顯示警告。非 loopback 監聽位址的 Velocity
 需在匯入時另外確認位址，自動登記會略過。掃描略過連結及排除路徑，回報名稱、路徑、連接埠及管理權衝突。
@@ -671,40 +672,6 @@ ihctl WORKSPACE adopt NAME REQUEST_ID JAVA_EXE
 
 `delete-server` 的第二個參數是確認用的實例名稱，必須與第一個完全相同。
 
-## 從 V1 移交伺服器
-
-V1 管理的伺服器可以原地交給 1.0 管理，世界、插件與插件資料都不搬動也不改寫。移交只能用 `ihctl`，每台伺服器各做一次；代理與後端分別移交，啟動順序由使用者決定。
-
-1. 在 V1 正常停止這台伺服器並關閉 V1 的管理器，確認 V1 不會再自動重啟。
-2. 預覽。`DIRECTORY` 是伺服器資料夾的絕對路徑，可以在工作區以外：
-
-   ```powershell
-   & $ihctl $workspace v1-handoff-preview NAME DIRECTORY
-   ```
-
-   預覽是唯讀的。它會確認 V1 已停止，包括 V1 管理器鎖沒有被占用、V1 控制管道不存在、啟動紀錄裡沒有仍在執行的 V1 Host（PID 與啟動時間都要相符）、Port 上沒有監聽者，以及核心 JAR 沒有被其他程式開著。V1 在 `testlab-console` 累積的舊啟動紀錄，以及中斷後沒有 Host 身分的紀錄，不會擋下移交。接著列出要移走的 V1 標記、核心 JAR 的檔名、Port、監聽位址，以及之後要帶入的 `revision`。V1 仍在執行時回報 `V1HostRunning`、`V1ServerListening` 或 `CoreInUse`，資料夾不會變動。
-3. 移交。把預覽回傳的 `revision` 原樣帶入。Velocity 監聽非 `127.0.0.1` 時，要再附上監聽位址確認，例如 `0.0.0.0`：
-
-   ```powershell
-   & $ihctl $workspace v1-handoff NAME REQUEST JAVA DIRECTORY REVISION [LISTEN_ADDRESS]
-   ```
-
-   移交依序做這些事：
-   - 寫入 `DIRECTORY\.instanceharbor-v1-handoff\manifest.json`。
-   - 把 `workspace.json`、`.testlab-manager.lock` 與 `testlab-console` 移進同一個資料夾。
-   - 以與管理資料夾匯入相同的檢查登記這台伺服器，核心保留原本的檔名，例如 `velocity-4.2.1-SNAPSHOT-38.jar`。
-
-   任何一步失敗都會把資料夾還原。資料夾在預覽後有變動時，回報 `V1HandoffPreviewChanged`，需要重新預覽。
-4. 回退。伺服器停止時執行：
-
-   ```powershell
-   & $ihctl $workspace v1-handoff-rollback NAME
-   ```
-
-   回退會取消這台伺服器在 1.0 的登記，依清單把 V1 標記搬回原處，並刪除 `.instanceharbor-v1-handoff`，之後 V1 可以重新接手。
-
-鎖定的 Velocity 核心雜湊 `db6be7e3…aaa` 對應官方的 `velocity-4.2.1-SNAPSHOT-38.jar`（build 38，stable）。檔名標示的 build 與此不同時，以雜湊為準。內建清單沒有的官方 build 會改用 PaperMC 官方清單核對。
-
 ## 全域 Java 與建立實例
 
 「應用程式設定」的 Java 預設自動挑選與已核對核心相容的本機版本，也可以儲存指定的 `java.exe`。
@@ -742,7 +709,7 @@ Windows 預設 mise 搜尋使用帳戶本身的 Local AppData。隔離日誌的�
 舊版（1.1.0 以前）不讀這個檔案，回退後照舊使用 `instances`，重新使用新版時讀回原設定。
 名稱限 1 至 64 個小寫英文字母、數字、連字號或句點，開頭使用字母或數字，版本可直接寫入名稱，例如 `paper-1.14.4`。
 名稱不能以句點結尾（Windows 會自動去掉結尾的句點），句點前的部分也不能是 Windows 保留名稱（例如 `con.1`）。
-同一規則適用於匯入、管理資料夾自動登記與 V1 移交；request ID、run ID 與工作 ID 仍只使用小寫英數與連字號。
+同一規則適用於匯入與管理資料夾自動登記；request ID、run ID 與工作 ID 仍只使用小寫英數與連字號。
 確認畫面會顯示完整目的地。目的地尚未被管理資料夾涵蓋時，「新增管理資料夾」預設加入上層資料夾，
 可改成實例資料夾本身、更上層的資料夾，或選「不加入管理資料夾」（實例仍受管理，清單維持不變）；其他路徑會被拒絕。
 加入的資料夾內若有其他會被自動登記的伺服器，確認畫面以「自動登記為實例」逐列列出實例名稱、核心、Port 與資料夾路徑（沒有時顯示「無」），掃描方式與「新增管理資料夾」相同；
@@ -789,7 +756,8 @@ LuckPerms 開、授予所有權限、OP 關。
   選自訂卻沒有節點會被拒絕。群組名稱選填：留空時節點直接寫在使用者上；填寫時節點寫在該群組，
   成員加入 `group.<名稱>`。群組不可為 `default`，避免所有玩家都得到全部權限。
   關閉「LuckPerms 權限」或改選「所有權限」時，節點與群組會保留但不套用；只有按各欄旁的「清除」
-  才會清空（欄位有內容時才能按）。
+  才會清空（欄位有內容時才能按）。節點與群組放在「授權內容」下方的「權限節點與群組」折疊區，
+  選「自訂權限節點」、已填群組或節點有錯誤時自動展開。
 - **OP**：建立實例時寫入 `ops.json`（`uuid`、`name`、`level` 為 4、`bypassesPlayerLimit` 為 `false`），
   使用同一份管理員清單。關閉時不寫 `ops.json`，由伺服器自行建立空的清單。OP 與 LuckPerms
   無關，只開 OP 時不需要也不會安裝 LuckPerms。Velocity 代理沒有 OP：只開 OP 時，建立 Velocity 的預設是不授權，
@@ -886,7 +854,7 @@ API 不提供檔案大小，下載時只顯示已下載的大小。
 來源檢查依核心及版本分組。開發或部署時可用程序環境
 `INSTANCEHARBOR_PAPERMC_CONTACT_URL` 指定另一個有效的 HTTPS 聯絡網址。
 Spigot 1.8.8 的原生提交距離和同版本發布資訊各自核對。原生版本顯示落後只提供診斷資訊，Spigot 更新仍需使用已核對的本機 JAR。
-在「應用程式設定 → 核心更新」可開啟「預先下載核心更新」，預設關閉。開啟後，常駐 Manager
+在「應用程式設定 → 伺服器核心」可開啟「預先下載 Minecraft 伺服器核心更新」，預設關閉；這只下載伺服器核心 JAR，不會更新 InstanceHarbor 本身。開啟後，常駐 Manager
 會核對同版本線的 Paper、Velocity 與 Purpur 更新，並在工作區依 SHA-256（Purpur 下載前依官方 MD5）共用候選。準備期間各實例可繼續運行。
 確認更新且符合原有的停止條件後，管理端核對本機候選，再為各台分別備份及替換。
 最後一台已更新或移除管理，且目前無安裝使用該檔案時，Manager 會回收候選。關閉設定會停止背景下載，
@@ -963,8 +931,6 @@ $spec = '{"audience":"Agent","project":"Lobby","instance":"paper-agent","profile
 `doctor [managed-id]` 核對工作區、政策與已登記的核心、Java 路徑和連接埠。
 `defaults-diff <managed-id>` 回傳預設差異和證據狀態。
 核心更新後會核對目前 JAR 是否符合已登記的 SHA-256，再依該核心版本讀回設定。若雜湊不符，回傳 `CoreIdentityChanged`。
-`compatibility-probe-check <manifest-json>` 可唯讀核對隔離的 Velocity／Spigot／Paper 轉送配置和固定 Via JAR。
-探針輸出包含是否已核對設定、程序啟動和客戶端連線三項證據。
 
 共用核心 JAR 驗證以隔離工作區啟用。隔離測試中，
 兩台 Paper 可使用同一份已核對的 JAR，同時各自寫入世界與設定。
@@ -1134,7 +1100,7 @@ Setup 預設安裝在 `%LOCALAPPDATA%/Programs/InstanceHarbor`（所有使用者
 | 工作列右鍵清單（Jump List）的程式名稱 | 安裝捷徑的名稱 | `InstanceHarbor Dev — <工作區名稱>`。主視窗以 `SHGetPropertyStoreForWindow` 設定 `System.AppUserModel.RelaunchDisplayNameResource` 與 `RelaunchCommand`，只存在視窗上，不寫登錄也不建捷徑；從清單點名稱重新開啟時沒有 `IH_WORKSPACE`，會提示改用啟動腳本 |
 | 主視窗、工作列、系統匣提示、訊息框 | `InstanceHarbor` | `InstanceHarbor Dev — <工作區名稱>` |
 | 伺服器後台視窗 | 原標題 | 原標題後加上 `[InstanceHarbor Dev — <工作區名稱>]` |
-| 側欄名稱、「關於」 | `InstanceHarbor` | 側欄第一行 `InstanceHarbor Dev`，第二行工作區名稱；「關於」另列「開發工作區」與 Git commit |
+| 側欄名稱、「關於與更新」 | `InstanceHarbor` | 側欄第一行 `InstanceHarbor Dev`，第二行工作區名稱；「關於與更新」另列「開發工作區」與 Git commit |
 | GUI 診斷紀錄 | `InstanceHarbor\logs` | `InstanceHarbor Dev\logs\<工作區名稱>`，同時開著的 GUI 不會互搶寫入鎖與 16 MiB 容量上限 |
 | 應用程式圖示（執行檔、工作列、Alt+Tab、標題列、系統匣、側欄） | 藍色 | 紅色，形狀相同 |
 
@@ -1183,7 +1149,7 @@ cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --features de
 | 主視窗與原生 Console 檢視器視窗的標題列、工作列、Alt+Tab | `build.rs` 把同一個 ICO 寫進 `TAURI_CONFIG` 的 `bundle.icon`；`main.rs` 的 `tauri_context()` 是唯一的 `generate_context!`，兩種視窗都用它的預設視窗圖示 |
 | Manager 系統匣 | `manager_tray.rs` 以 `app_icon::resource_id()` 讀執行檔資源 |
 | 捷徑、解除安裝清單 | 指向執行檔，顯示執行檔資源 |
-| 側欄品牌圖（GUI 與 `preview/`） | `vite.config.ts` 的 `brandLogoAlias` 依 Vite mode 讀 manifest，元件只匯入 `@brand-logo` |
+| 側欄品牌圖 | `vite.config.ts` 的 `brandLogoAlias` 依 Vite mode 讀 manifest，元件只匯入 `@brand-logo` |
 | 建置檢查與紅色圖產生 | `packaging/verify-app-icon.ps1 -Channel`、`packaging/build-product.ps1`、`packaging/generate-development-icons.py` 讀 manifest |
 | Setup 安裝程式圖示 | 例外：Setup 只建置正式版，`packaging/windows-setup.nsi` 仍直接寫藍色 ICO |
 
@@ -1235,14 +1201,14 @@ python packaging/generate-development-icons.py --comparison $env:TEMP/icon-compa
 - 手動設定 `IH_BUILD_COMMIT` 時，值必須是七位小寫十六進位（可加 `-dirty`）或 `unknown`，否則 Rust 建置失敗。
 
 `ihctl --version` 輸出 `InstanceHarbor CLI 1.0.0 (33dfd35)`，開發版為 `InstanceHarbor Dev CLI 1.0.0 (33dfd35)`。
-「應用程式設定」→「關於」顯示版本、Git commit（開發版另顯示開發工作區）、作者、GitHub 儲存庫與回報問題的按鈕，以及授權條款與第三方授權通知的按鈕。這一頁沒有可儲存的設定，所以不顯示「儲存設定」與「還原變更」。
+「應用程式設定」→「關於與更新」（最後一個分頁）由上而下顯示版本、Git commit、開發工作區（只有開發版）、最新版本與其按鈕、上次檢查、作者、GitHub 儲存庫與回報問題的按鈕、授權條款與第三方授權通知的按鈕，最下方是「更新設定」（更新通道、啟動時自動檢查更新）。「儲存設定」與「還原變更」只處理「更新設定」的兩項，其他資訊不會讓頁面變成未儲存。
 GitHub 按鈕用預設瀏覽器開啟固定的 `https://github.com/Command1264/InstanceHarbor` 與其 `/issues`，頁面只傳送連結名稱，不傳送網址。
 授權按鈕用記事本開啟執行檔旁的 `LICENSE` 與 `THIRD-PARTY-NOTICES.txt`。開發版與本機建置沒有這兩個檔案，按鈕會停用。
 GUI 診斷紀錄的 `gui-start` 事件也記錄 `commit`。
 
 ### 應用程式更新
 
-「應用程式設定 → 應用程式更新」檢查 GitHub Releases 是否有比目前更新的 InstanceHarbor（#65），由使用者決定是否下載與安裝。
+「應用程式設定 → 關於與更新」檢查 GitHub Releases 是否有比目前更新的 InstanceHarbor（#65），由使用者決定是否下載與安裝。
 不會自動下載或安裝。
 
 - **更新通道**：「正式版」（預設）只看正式版；「預發行版（包含正式版）」也看預發行版。版號支援預發行字尾，
@@ -1256,9 +1222,9 @@ GUI 診斷紀錄的 `gui-start` 事件也記錄 `commit`。
 - **自動檢查**：預設開啟，GUI 啟動時檢查，24 小時內最多一次（以上次開始檢查的時間計算；系統時間被調回時視為到期）。
   可在設定頁關閉，關閉後「立即檢查」仍可用。Manager 與 Host 不檢查。自動檢查安靜執行，不顯示進度。
 - **失敗**：沒有網路、逾時、GitHub 限制次數（403／429）或回應無法讀取時不跳出視窗，也不阻擋其他操作；
-  只在「應用程式更新」與「關於」的「上次檢查」下顯示失敗原因。上次成功的結果保留；檢查失敗時不會顯示「已是最新版本」。
-- **通知**：「應用程式更新」與「關於」顯示「有新版本 X」（預發行版為「有新的預發行版 X」）和「開啟發行頁面」按鈕；
-  側欄的產品名稱下方顯示「新版本 X」，按下後開啟「應用程式更新」，不擋任何操作。
+  只在「關於與更新」的「上次檢查」下顯示失敗原因。上次成功的結果保留；檢查失敗時不會顯示「已是最新版本」。
+- **通知**：「關於與更新」顯示「有新版本 X」（預發行版為「有新的預發行版 X」）和「開啟發行頁面」按鈕；
+  側欄的產品名稱下方顯示「新版本 X」，按下後開啟「關於與更新」分頁，不擋任何操作。
   「開啟發行頁面」只把 tag 傳給 `open_update_release`，由後端核對版號格式後組成
   `https://github.com/Command1264/InstanceHarbor/releases/tag/<tag>`，頁面不傳送網址。
 - **選擇檔案**：依「平台 × 架構 × 安裝方式」選 Release asset。平台與架構有 `windows-x64` 與 `windows-arm64`
@@ -1340,34 +1306,42 @@ GUI 診斷紀錄每次啟動寫一組檔案，檔名為 `gui-<GUI 啟動的本�
 rc2 與開發版建立的工作區保留 `instanceharbor-v2-windows-preview-1`；1.0 照常開啟且不改寫，所以舊版仍能開啟它們。
 舊版不認得 1.0 新建的工作區，會回報 `UnsupportedWorkspace`。格式值以 `instanceharbor-<用途>-<N>` 命名，只有不相容的變更才增加 `N`。
 
-### 復原金鑰
+### 復原金鑰（已移除）
 
-`ihctl WORKSPACE recovery-key-status` 可讀取本機 DPAPI 金鑰狀態，
-`ihctl WORKSPACE recovery-key-rotate GENERATION` 依目前世代輪替金鑰，
-首次建立傳入 `none`。桌面 PowerShell 7 可使用
-`scripts/manage-recovery-backup.ps1` 透過安全提示輸入密碼，執行匯出、核對或回復金鑰。
-備份只供同一個絕對工作區路徑復原，回復前須核對公開金鑰與世代。
-應用程式設定的「復原金鑰」可操作同一套保管功能。
-已釘住復原金鑰的工作階段可從原生介面或 PowerShell 接管。流程見可信 Host 接管。
+復原金鑰已依 Issue #96 分兩階段移除。1.2.0（第 1 階段）起新啟動的伺服器不再綁定金鑰；
+1.3.0（第 2 階段）移除了其餘部分：金鑰建立、輪替、匯出、還原、設定頁的「復原金鑰」分頁、
+`ihctl WORKSPACE recovery-key-*`／`recovery-backup-*`／`host-recover` 指令、`scripts/manage-recovery-backup.ps1`，
+以及 Host 端的金鑰驗證（`Rebind`、`RecoverChallenge`、`RecoverProof`）。
 
-復原金鑰正分階段移除（Issue #96）。目前是第 1 階段：
+所有伺服器都使用同一套控制條件：同一個 Windows 帳戶，且執行檔是啟動該伺服器的安裝資料夾中的 GUI 或 `ihctl.exe`。
+Manager 重啟後可以直接接手；Host 啟動時即使 run 資料夾裡有 `recovery-pin.json` 也不會讀取。
 
-- 啟動伺服器時不再寫入 `runs/<實例>/recovery-pin.json`，工作區有沒有金鑰都一樣。新的 run 一律使用無金鑰的控制條件：
-  同一個 Windows 帳戶，且執行檔是安裝資料夾的 GUI 或 `ihctl.exe`。Manager 重啟或更新後都能直接接手。
-- 舊版啟動、已釘住金鑰而且仍在執行的 Host 照舊驗證：同一個安裝的新 Manager 用 `Rebind` 接手；安裝改變時，
-  用 `ihctl WORKSPACE host-recover NAME RUN`（或設定頁「執行中工作階段」）以金鑰簽名的 `RecoverChallenge`／`RecoverProof` 接手。
-  正常停止再啟動後，這台伺服器就不再依賴金鑰。
-- 設定頁的「復原金鑰」分頁只在工作區已有金鑰時顯示，並說明此功能即將移除。沒有金鑰的工作區看不到這個分頁，
-  `recovery-key-*` 指令與 `scripts/manage-recovery-backup.ps1` 仍可使用，第 2 階段才移除。
-- 金鑰檔（工作區根目錄的 `recovery-key.dpapi.json`）與匯出的 `.ihrecovery` 備份檔不會被自動刪除。
-  確認沒有仍在執行、已釘住的 run（`runs/<實例>/recovery-pin.json` 所在的實例仍在執行）後，可以手動刪除；
-  刪除金鑰檔後設定頁不再顯示「復原金鑰」分頁。
+**舊版綁定金鑰的伺服器**：只有 1.1.0 以前的版本會在啟動時寫入 `runs/<實例>/recovery-pin.json`。
+這種 Host 仍在執行時，跑的是舊版程式，仍會拒絕原本 Manager 以外的程序；新版無法改變它的驗證規則，也不再嘗試以金鑰接手。
+新版對它送出停止、批次停止或世界指令時一律回報 `HostRestartRequired`（「需要重新啟動」），伺服器本身不受影響。
+處理方式：用啟動它的舊版 InstanceHarbor 正常停止（例如保留的便攜版資料夾），或在伺服器主控台輸入 `stop`；
+之後用目前的版本重新啟動即可。1.2.0 起 Setup 會等所有伺服器停止才更新，所以實務上只有便攜版跨版本、
+不停止伺服器就換版時才會遇到。
 
-`tests/acceptance/verify-recovery-pin.ps1` 用測試替身（`tests/controlled-server.rs`）驗證這些行為：無金鑰工作區、有金鑰時新啟動的 run 沒有 pin，
-以及搭配 `-LegacyBinaryDirectory`（指向 1.1.0 或更早的建置）時，舊版釘住的 run 仍能由重啟後的 Manager 接管與停止。
+**可手動刪除的檔案**：下列檔案不會被自動刪除，目前版本也不再讀取。確認沒有仍在執行、由舊版綁定金鑰的伺服器後可以手動刪除：
+
+| 檔案 | 位置 |
+|---|---|
+| 金鑰檔 | 工作區根目錄的 `recovery-key.dpapi.json` |
+| 金鑰鎖檔 | 工作區根目錄的 `recovery-key.lock`（若存在） |
+| 匯出的備份 | 使用者自行選擇的位置，副檔名 `.ihrecovery` |
+| 舊 run 的 pin | `runs/<實例>/recovery-pin.json`；伺服器停止後，下次啟動時 run 資料夾會移到 `history/`，之後一併留在那裡 |
+
+回退相容性：回退到 1.2.0 或 1.1.0 時，留在工作區的金鑰檔仍可被那些版本讀取；
+目前版本啟動的伺服器沒有 pin，1.2.0 與 1.1.0 的 Manager 都可以用無金鑰的條件控制它們（需是同一個安裝資料夾的執行檔）。
+
+`tests/acceptance/verify-recovery-pin.ps1` 用測試替身（`tests/controlled-server.rs`）驗證：無金鑰工作區啟動的伺服器沒有 pin、
+Manager 重啟後可以停止。搭配 `-LegacyBinaryDirectory`（指向 1.1.0 或更早的建置）時另外驗證：舊版建立金鑰檔後，
+目前的版本啟動的伺服器仍沒有 pin；舊版綁定金鑰的伺服器回報 `HostRestartRequired` 並繼續執行，用舊版停止後，
+目前的版本可以重新啟動並控制它；金鑰檔沒有被自動刪除。
 `-Evidence` 必須是新的資料夾。開發版建置只開啟 `InstanceHarbor Dev\workspaces\<名稱>`，所以另以 `-Workspace` 指定新的隔離工作區。
 
-工作區由明確路徑建立。掃描允許與排除名單支援絕對及相對路徑。管理資料夾、匯入與新建可以使用工作區 instances 底下或工作區以外的任意本機資料夾；工作區的內部資料夾、包含工作區的上層資料夾、磁碟根目錄與 UNC 路徑一律拒絕，登記後仍依掃描白名單決定是否納管。測試使用 IPv4 回環監聽。GUI 新建沿用全域 Java 設定，並自動核對需要的 Mojang JAR。1.0 遷移入口已移出正式 GUI；V1 伺服器改用「從 V1 移交伺服器」的 CLI 指令。
+工作區由明確路徑建立。掃描允許與排除名單支援絕對及相對路徑。管理資料夾、匯入與新建可以使用工作區 instances 底下或工作區以外的任意本機資料夾；工作區的內部資料夾、包含工作區的上層資料夾、磁碟根目錄與 UNC 路徑一律拒絕，登記後仍依掃描白名單決定是否納管。測試使用 IPv4 回環監聽。GUI 新建沿用全域 Java 設定，並自動核對需要的 Mojang JAR。1.0 遷移入口已移出正式 GUI；V1 移交指令已移除（#98）。
 
 Windows 一般匯入支援放有已核對 Velocity JAR（任意檔名）與
 `velocity.toml` 的代理目錄。預設接受 `127.0.0.1:PORT`。要匯入綁定其他介面的代理，
@@ -1406,32 +1380,7 @@ Host 收到停止要求後先排隊，等 Paper 的啟動日誌出現 Done 才�
 隔離驗證會暫停自己建立的 Paper Java 程序，讓正常停止保持等待，以便確認焦點、取消、深淺色及強制停止。驗收時可在隔離 Paper 啟動中按「正常停止」，再點「緊急停止」，先取消一次，再重新確認。若 Paper 在確認前已正常停止，應回到已停止。
 
 
-## Vue 瀏覽器預覽與對照
-
-使用已安裝的 Node.js，從 repository 根目錄執行：
-
-```powershell
-npm ci --offline --no-audit --no-fund
-npm run preview:vue -- --port 4176 --strictPort
-```
-
-- Vue 版位於 `http://127.0.0.1:4176/preview/`。
-- 無框架版位於 `http://127.0.0.1:4176/preview/legacy.html`。來源是原有的 `docs/design/wireframe/index.html`，原檔維持不變。
-  這個頁面與其他審查參考（例如 `activity-review.html`、`settings-inventory.html`）只保留在維護者的私人封存，公開 repository 沒有收錄。
-  預覽伺服器與 `npm run build:preview` 只提供 `docs/design/wireframe/` 中實際存在的檔案，缺少的頁面連結會無法開啟。
-- `npm run build:preview` 將兩個入口輸出至 `dist-preview`，可用本機靜態 HTTP 伺服器開啟。既有 Tauri 建置入口仍是 `index.html`。
-
-Vue 元件負責預覽殼、實例表格與詳情、設定版面、操作紀錄、共用對話框、Java 選擇與核心維護。複雜表單、精靈的部分內容與模擬控制器仍以既有預覽流程為基礎，並經由共用的頁面與對話框邊界接入。生命週期佇列獨立於 Vue 元件。這些保留的相容區域可逐步替換為有型別的欄位與元件。
-
-所有資料都是模擬。使用者主動匯出時，瀏覽器只下載紀錄摘要。操作紀錄會保留在同一分頁的工作階段儲存空間，重開頁面會將當時尚未確認的工作保留為待核對紀錄。前次工作不會重送。兩版的參考操作包含選取、設定草稿、建立與匯入、移除後再匯入、核心維護、批次操作與停止。新版單台正常停止直接送出模擬要求，等待期間可用紅字緊急停止並另行確認。Play 的示範埠對齊已整合的登記表。保留期限和 CSV 的完整流程仍由操作紀錄的補充示意頁提供。
-
-Agent 瀏覽器檢查從 repository 根目錄執行：
-
-```powershell
-node docs/design/wireframe/verify-browser.cjs http://127.0.0.1:4176/preview/
-```
-
-測試使用獨立 Chrome 設定檔，報告與畫面輸出至 `artifacts/v2-vue-preview-validation`。Windows 原生標題列、DPI、輔助技術與真實服務行為屬後續驗證。
+## 伺服器後台
 
 ### 伺服器後台（預設開啟）
 

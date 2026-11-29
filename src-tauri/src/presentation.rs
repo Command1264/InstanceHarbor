@@ -27,7 +27,10 @@ struct Preferences {
     time_format: TimeFormat,
     #[serde(default = "default_console_title", rename = "consoleTitleTemplate")]
     console_title_template: String,
-    #[serde(default, rename = "consoleTitleOverrides")]
+    // No longer used (#98): every console uses the default title template. Read so files from
+    // 1.2.0 and earlier still load, and kept unchanged so a rollback restores the saved titles.
+    // Empty is left out of the file, so versions that reject unknown fields still read it.
+    #[serde(default, rename = "consoleTitleOverrides", skip_serializing_if = "BTreeMap::is_empty")]
     console_title_overrides: BTreeMap<String, String>,
     #[serde(default, rename = "corePrefetch")]
     core_prefetch: bool,
@@ -264,15 +267,6 @@ fn render_title(template: &str, resolve: impl Fn(&str) -> Option<String>) -> Res
 
 fn validate_console_preferences(value: &Preferences) -> Result<()> {
     render_title(&value.console_title_template, |_| None)?;
-    if value.console_title_overrides.len() > 4096 {
-        return Err("TooManyConsoleTitleOverrides".into());
-    }
-    for (name, template) in &value.console_title_overrides {
-        if !instance_name(name) {
-            return Err("InvalidConsoleTitleOverride".into());
-        }
-        render_title(template, |_| None)?;
-    }
     Ok(())
 }
 
@@ -300,8 +294,7 @@ pub(super) fn console_appearance(root: &Path, name: &str, run: &str) -> Result<(
     }
     let observed_at = epoch_ms();
     let preferences = load_preferences(root)?;
-    let template = preferences.console_title_overrides.get(name)
-        .unwrap_or(&preferences.console_title_template);
+    let template = &preferences.console_title_template;
     let core = OnceLock::new();
     let directory = instance_path(root, name)?;
     let title = render_title(template, |field| {
@@ -538,14 +531,12 @@ pub(super) fn readable_terminal(text: &str) -> String {
     output
 }
 
-fn presentation(root: &Path, include_preferences: bool) -> Result<Value> {
+fn presentation(root: &Path) -> Result<Value> {
     let mut result = instance_snapshot::query(root, true)?;
     let rows = result.as_object_mut().and_then(|object| object.remove("rows")).unwrap_or_default();
-    if include_preferences {
-        let mut prefs = load_preferences(root)?;
-        prefs.pins.retain(|name| rows.as_array().is_some_and(|rows| rows.iter().any(|row| row["name"].as_str() == Some(name))));
-        result["preferences"] = json!(prefs);
-    }
+    let mut prefs = load_preferences(root)?;
+    prefs.pins.retain(|name| rows.as_array().is_some_and(|rows| rows.iter().any(|row| row["name"].as_str() == Some(name))));
+    result["preferences"] = json!(prefs);
     Ok(result)
 }
 
@@ -578,9 +569,8 @@ fn save_preferences(root: &Path, raw: &str, expected: Option<&str>) -> Result<Va
     if input.get("consoleTitleTemplate").is_none() {
         value.console_title_template = previous.console_title_template;
     }
-    if input.get("consoleTitleOverrides").is_none() {
-        value.console_title_overrides = previous.console_title_overrides;
-    }
+    // The GUI no longer edits per-instance titles (#98); keep what an older version saved.
+    value.console_title_overrides = previous.console_title_overrides;
     if input.get("corePrefetch").is_none() {
         value.core_prefetch = previous.core_prefetch;
     }
@@ -1464,8 +1454,7 @@ pub(super) fn scan_java(scope: &global_java::JavaScanScope) -> Result<Value> {
 
 pub(super) fn dispatch(root: &Path, verb: &str, args: &[String]) -> Option<Result<Value>> {
     let result = match (verb, args) {
-        ("presentation", []) => presentation(root, true),
-        ("presentation-metadata", []) => presentation(root, false),
+        ("presentation", []) => presentation(root),
         ("preferences", []) => load_preferences(root).map(|prefs| json!(prefs)),
         ("preferences-snapshot", []) => load_preferences_version(root)
             .map(|(preferences, revision, _)| json!({"preferences":preferences,"revision":revision})),
@@ -1487,7 +1476,6 @@ pub(super) fn dispatch(root: &Path, verb: &str, args: &[String]) -> Option<Resul
         ("adopt", [name, request, executable]) => adopt(root, name, request, executable),
         (
             "presentation"
-            | "presentation-metadata"
             | "preferences"
             | "preferences-snapshot"
             | "save-preferences"
@@ -1794,17 +1782,35 @@ mod tests {
     }
 
     #[test]
-    fn display_preferences_round_trip_titles_and_clock_without_adding_overrides() {
-        let raw = json!({"theme":"system","pins":[],"timeFormat":"utc",
-            "consoleTitleTemplate":"{instance} :{port}","consoleTitleOverrides":{"one":"{type} / {instance}"}});
+    fn display_preferences_round_trip_titles_and_clock() {
+        let raw = json!({"theme":"system","pins":[],"timeFormat":"utc","consoleTitleTemplate":"{instance} :{port}"});
         let value: Preferences = serde_json::from_value(raw.clone()).unwrap();
         assert_eq!(value.time_format, TimeFormat::Utc);
         assert!(validate_preferences(&value, &[]).is_ok());
         let saved = serde_json::to_value(value).unwrap();
-        for field in ["timeFormat", "consoleTitleTemplate", "consoleTitleOverrides"] {
+        for field in ["timeFormat", "consoleTitleTemplate"] {
             assert_eq!(saved[field], raw[field]);
         }
+        assert!(saved.get("consoleTitleOverrides").is_none());
         assert!(serde_json::from_value::<Preferences>(json!({"theme":"system","pins":[],"timeFormat":"custom"})).is_err());
+    }
+
+    #[test]
+    fn retired_console_title_overrides_still_load_and_are_kept_for_rollback() {
+        let fixture = std::env::temp_dir().join(format!("ih-title-overrides-{}-{}", std::process::id(), clock()));
+        fs::create_dir(&fixture).unwrap();
+        let root = fs::canonicalize(&fixture).unwrap();
+        // A 1.2.0 file with a per-instance title still loads.
+        fs::write(preferences_path(&root), r#"{"theme":"dark","pins":[],"consoleTitleOverrides":{"lobby":"{type} / {instance}"}}"#).unwrap();
+        let loaded = load_preferences(&root).unwrap();
+        assert_eq!(loaded.console_title_overrides.get("lobby").map(String::as_str), Some("{type} / {instance}"));
+        // Saves cannot change the retired field and keep what the older version wrote.
+        save_preferences(&root, r#"{"theme":"light","pins":[],"consoleTitleOverrides":{}}"#, None).unwrap();
+        save_preferences(&root, r#"{"theme":"light","pins":[]}"#, None).unwrap();
+        let saved: Value = serde_json::from_str(&fs::read_to_string(preferences_path(&root)).unwrap()).unwrap();
+        assert_eq!(saved["consoleTitleOverrides"], json!({"lobby":"{type} / {instance}"}));
+        fs::remove_file(preferences_path(&root)).unwrap();
+        fs::remove_dir(&fixture).unwrap();
     }
 
     #[test]
