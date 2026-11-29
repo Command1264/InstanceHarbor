@@ -255,6 +255,7 @@ export const componentsMessages = {
   'components.testAdmins.grantAll': ['所有權限（*）', 'All permissions (*)'],
   'components.testAdmins.grantCustom': ['自訂權限節點', 'Custom permission nodes'],
   'components.testAdmins.nodes': ['權限節點', 'Permission nodes'],
+  'components.testAdmins.nodesAndGroup': ['權限節點與群組', 'Permission nodes and group'],
   'components.testAdmins.nodesPlaceholder': ['每行一個節點；開頭加 - 表示 false，例如 -worldedit.*', 'One node per line; a leading - sets false, for example -worldedit.*'],
   'components.testAdmins.group': ['LuckPerms 群組（選填）', 'LuckPerms group (optional)'],
   'components.testAdmins.clear': ['清除', 'Clear'],
