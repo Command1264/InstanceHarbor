@@ -15,12 +15,11 @@ import { displayPath } from './path-display'
 import { coreVersionText } from './core-display'
 import OverlayScroll from './components/OverlayScroll.vue'
 import OperationButton from './components/OperationButton.vue'
-import InitialQueryProgress from './components/InitialQueryProgress.vue'
 import CreateCorePicker from './components/CreateCorePicker.vue'
 import { catalogRefreshInterval, useCoreCatalog, type CatalogFamily } from './core-catalog'
 import {validPinOrder} from './pin-order'
 import {productTitle} from './about'
-import {aboutInfo,loadAboutInfo} from './about-info'
+import {brandInfo,loadAboutInfo} from './about-info'
 import { managementChoice, NO_MANAGEMENT_FOLDER, previewedManagementChoice, selectedManagementFolder, type ManagementChoice } from './creation-management'
 import { ScopeCache } from './creation-scope-cache'
 import {instanceNameIssue} from './instance-name'
@@ -1159,7 +1158,7 @@ async function openServerFolder(name:string){
 let catalogTimer:ReturnType<typeof setInterval> | undefined
 // The development channel names its workspace under the channel name, so a narrow rail
 // wraps between words and never inside "InstanceHarbor".
-const channelInfo=aboutInfo
+const channelInfo=brandInfo
 // Checks for a newer InstanceHarbor at most once a day; a failure only shows in settings (#65).
 onMounted(()=>{void startupUpdateCheck()})
 function openUpdateSettings(){
@@ -1221,7 +1220,7 @@ onUnmounted(()=>{clearRefreshFeedback();document.removeEventListener('contextmen
       <SettingsPage v-else :instance="settingsName" :instance-state="currentSettingsState" :instance-run="currentSettingsRow?.run?.id" :world-command-ready="worldCommandReady" :world-rule-work="worldRuleWork" :restart-status="currentSettingsRow?.autoRestartStatus" :instance-meta="currentSettingsMeta" :preferences="presentation.preferences" :preferences-revision="preferencesRevision" :preferences-loaded="preferencesLoaded" :preferences-ready="preferencesLoaded && !preferencesUnavailable" :connected="connected" :java-candidates="javaCandidates" :java-checked="javaChecked" :refresh-java="discoverJava" :retry-preferences="retryPreferences" @close="navigate('instances')" @core="openCore" @language-preview="languagePreview=$event" @dirty="settingsDirty=$event" @saving="settingsSaving=$event" @mutating="invalidateRefresh" @management-changed="invalidateRefresh(); refresh(); refreshJobs(false,true)" @preferences="next=>{invalidateRefresh();applyPreferences(next)}"/>
     </main></div>
   <footer class="statusbar" :class="{disconnected:connection==='disconnected'||connection==='browser'}" role="status"><span class="connection-dot" aria-hidden="true"></span>{{ t(connection==='connected'?'connection.connected':connection==='browser'?'connection.browser':connection==='unknown'?'connection.unknown':'connection.disconnected') }}<span v-if="preferencesUnavailable"> · {{ t(preferencesLoaded ? 'connection.preferencesStale' : 'connection.preferencesMissing') }}</span></footer>
-  <CoreMaintenanceDialog v-if="coreTarget" ref="coreDialog" :name="coreTarget" :cached-source="coreCheckRows[coreTarget]" :query="manuallyCheckCore" :time-format="visiblePreferences.timeFormat" @close="coreTarget=undefined" @changed="refreshAfterCoreChange" />
+  <CoreMaintenanceDialog v-if="coreTarget" ref="coreDialog" :name="coreTarget" :family="presentation.instances.find(item=>item.name===coreTarget)?.core?.family" :cached-source="coreCheckRows[coreTarget]" :query="manuallyCheckCore" :time-format="visiblePreferences.timeFormat" @close="coreTarget=undefined" @changed="refreshAfterCoreChange" />
   <RemovedInstancesDialog ref="removedInstancesDialog" :connected="connected" :java-candidates="javaCandidates" :java-checked="javaChecked" :refresh-java="discoverJava" :path-separator="visiblePreferences.pathSeparator"
     @changed="invalidateRefresh(); refresh()" />
   <ManagementFolderDialog ref="managementFolderDialog" :connected="connected" :path-separator="visiblePreferences.pathSeparator"
@@ -1248,13 +1247,14 @@ onUnmounted(()=>{clearRefreshFeedback();document.removeEventListener('contextmen
         <input v-model="removeConfirmName" type="text" name="remove-confirm-name" aria-labelledby="remove-confirm-label" autocomplete="off" spellcheck="false" :disabled="modalBusy||removeChoice!=='recycle'" @keydown.enter.prevent="removeManagement">
       </div>
       <p v-if="modalMessage" role="status">{{ modalMessage }}</p><p v-if="modalError" ref="modalErrorElement" tabindex="-1" class="form-error" role="alert">{{ modalError }}</p><div class="dialog-actions"><button ref="cancelButton" autofocus :disabled="modalBusy" @click="close">{{ t('action.cancel') }}</button><button class="danger" :disabled="modalBusy||!removeReady" @click="removeManagement">{{ t(removeChoice==='recycle'?'app.remove.confirmRecycle':'app.remove.confirm') }}</button></div></template>
-    <template v-else-if="modal==='logs'"><h2 id="operation-dialog-title">{{ t('app.logs.title',{name:target?.name ?? ''}) }}</h2><label v-if="logs?.sources">{{ t('app.logs.source') }}
-        <select v-model="logSource" name="log-source">
-          <option v-for="source in logs.sources" :key="source.source" :value="source.source">{{ source.source==='terminal'&&logs.merged?t('app.logs.merged'):logLabels[source.source] }}</option>
+    <template v-else-if="modal==='logs'"><h2 id="operation-dialog-title">{{ t('app.logs.title',{name:target?.name ?? ''}) }}</h2><label v-if="!logs || logs.sources">{{ t('app.logs.source') }}
+        <select v-model="logSource" name="log-source" :disabled="!logs">
+          <option v-if="!logs" :value="logSource">--</option>
+          <option v-for="source in logs?.sources" :key="source.source" :value="source.source">{{ source.source==='terminal'&&logs?.merged?t('app.logs.merged'):logLabels[source.source] }}</option>
         </select>
       </label>
       <p class="hint selectable">{{ selectedLog?.path ?? logs?.path ?? t('app.logs.noPath') }}</p>
-      <p v-if="logs" class="hint">{{ t(logs.consoleReady?'app.logs.readyFound':'app.logs.readyUnverified') }}</p><p v-if="logsError" class="form-error" role="alert">{{ logsError }}</p><p v-if="logsMessage" role="status">{{ logsMessage }}</p><InitialQueryProgress v-if="logsReading && !logs && !logsError" :label="t('app.logs.reading')" /><OverlayScroll v-else-if="logs" ref="logsScroll" class="logs-scroll" :label="t('app.logs.content')"><pre>{{ selectedLog ? selectedLog.text ?? logAvailability[selectedLog.state] : logs?.text ?? t('app.logs.none') }}</pre></OverlayScroll><div class="dialog-actions"><button @click="openLogFolder">{{ t('app.logs.openFolder') }}</button><button ref="cancelButton" autofocus @click="close">{{ t('action.close') }}</button></div></template>
+      <p class="hint">{{ logs ? t(logs.consoleReady?'app.logs.readyFound':'app.logs.readyUnverified') : '--' }}</p><p v-if="logsError" class="form-error" role="alert">{{ logsError }}</p><p v-if="logsMessage" role="status">{{ logsMessage }}</p><OverlayScroll ref="logsScroll" class="logs-scroll" :label="t('app.logs.content')" :aria-busy="logsReading && !logs || undefined"><pre>{{ !logs ? (logsReading && !logsError ? t('app.logs.reading') : '--') : selectedLog ? selectedLog.text ?? logAvailability[selectedLog.state] : logs.text ?? t('app.logs.none') }}</pre></OverlayScroll><div class="dialog-actions"><button @click="openLogFolder">{{ t('app.logs.openFolder') }}</button><button ref="cancelButton" autofocus @click="close">{{ t('action.close') }}</button></div></template>
     <template v-else-if="modal==='create'">
       <h2 id="operation-dialog-title">{{ t(creationPreview ? 'app.create.confirmTitle' : 'app.create.title') }}</h2>
       <template v-if="creationPreview">

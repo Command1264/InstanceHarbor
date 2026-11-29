@@ -13,6 +13,8 @@ import PathPickerButton from './PathPickerButton.vue'
 import { pageHidden } from '../page-visibility'
 const props = defineProps<{
   name: string
+  /** The core family the instance list names, used until the dialog's own read returns. */
+  family?: string
   cachedSource?: CoreSource
   timeFormat?: TimeFormat
   query: (name:string) => Promise<{rows:CoreSource[];checkedAt:number}>
@@ -40,14 +42,16 @@ const candidateMd5 = computed(() => {
 })
 // A verified Velocity proxy can also move to another Velocity version (#41).
 const velocityVersion = ref<InstanceType<typeof VelocityVersionDialog>>()
-const velocity = computed(() => state.value?.installed?.family?.toUpperCase() === 'VELOCITY')
+// Until the read returns, the listed family decides the family rows, so they do not appear late.
+const listedFamily = computed(() => state.value ? undefined : props.family?.toUpperCase())
+const velocity = computed(() => state.value ? state.value.installed?.family?.toUpperCase() === 'VELOCITY' : listedFamily.value === 'VELOCITY')
 async function versionChanged() {
   manualSource.value = undefined
   await read()
   emit('changed')
 }
 const purpurCheck = computed(() => source.value?.verification === 'purpurMd5'
-  || [state.value?.installed?.family, state.value?.identified?.family].some(family => family?.toUpperCase() === 'PURPUR'))
+  || [state.value?.installed?.family, state.value?.identified?.family, listedFamily.value].some(family => family?.toUpperCase() === 'PURPUR'))
 const path = ref('')
 // An unverified core shows the version its JAR states, marked as an offline reading.
 const currentVersion = computed(() => {
@@ -108,7 +112,7 @@ function reasonText(reason: string) {
   return isMessageId(id) ? t(id) : errorText(reason)
 }
 // Spigot is built locally with BuildTools, so it is only checked, never updated here (#75).
-const spigot = computed(() => (state.value?.installed ?? state.value?.identified)?.family.toUpperCase() === 'SPIGOT')
+const spigot = computed(() => state.value ? (state.value.installed ?? state.value.identified)?.family.toUpperCase() === 'SPIGOT' : listedFamily.value === 'SPIGOT')
 const latestMinecraftText = computed(() => {
   const latest = source.value?.latestMinecraft
   if (!latest) return ''
@@ -247,8 +251,8 @@ defineExpose({ open: () => { dialog.value?.showModal(); void read() } })
       <dt>{{ t('components.coreMaintenance.latestVersion') }}</dt><dd>{{ (source?.remoteBuild ?? candidate?.build) ? coreBuildText(source?.remoteBuild ?? candidate?.build ?? '') : t('components.coreMaintenance.notChecked') }}</dd>
       <dt>{{ t('components.coreMaintenance.checkedAt') }}</dt><dd>{{ sourceTime }}</dd>
       <dt>{{ t('components.coreMaintenance.updateStatus') }}</dt><dd role="status">{{ statusText }}</dd>
-      <template v-if="spigot && latestMinecraftText">
-        <dt>{{ t('core.source.spigot.latestMinecraft') }}</dt><dd>{{ latestMinecraftText }}</dd>
+      <template v-if="spigot">
+        <dt>{{ t('core.source.spigot.latestMinecraft') }}</dt><dd>{{ latestMinecraftText || t('components.coreMaintenance.notChecked') }}</dd>
       </template>
       <template v-if="purpurCheck"><dt>{{ t('components.coreMaintenance.verification') }}</dt><dd>{{ t('components.coreMaintenance.purpurMd5') }}</dd></template>
     </dl>

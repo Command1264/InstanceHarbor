@@ -2,7 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import OverlayScroll from './OverlayScroll.vue'
 import OperationButton from './OperationButton.vue'
-import InitialQueryProgress from './InitialQueryProgress.vue'
 import { useAppLanguage } from '../i18n'
 import { errorText, manage, type JavaCandidate, type RemovedInstance } from '../manager'
 import { displayPath, type PathSeparator } from '../path-display'
@@ -108,9 +107,9 @@ defineExpose({ open })
   <dialog ref="dialog" class="removed-instances-dialog" aria-labelledby="removed-instances-title" @cancel.prevent="close">
     <h2 id="removed-instances-title">{{ t('instances.removedInstances') }}</h2>
     <OverlayScroll class="removed-instances-scroll" :label="t('instances.removed.list')">
-      <InitialQueryProgress v-if="loading && !rows" :label="t('instances.removed.loading')" />
-      <p v-else-if="rows && !rows.length" class="empty">{{ t('instances.removed.empty') }}</p>
-      <ul v-else-if="rows" class="removed-instances-list">
+      <!-- One line holds the reading, empty and unread states, so the dialog keeps its height. -->
+      <p v-if="!rows?.length" class="empty" :role="loading && !rows ? 'status' : undefined">{{ rows ? t('instances.removed.empty') : loading ? t('instances.removed.loading') : '--' }}</p>
+      <ul v-else class="removed-instances-list">
         <li v-for="row in rows" :key="row.name" class="removed-instances-row">
           <p><strong>{{ row.name }}</strong> <span class="hint">Port {{ row.port }}</span></p>
           <p v-if="row.path" class="hint selectable" translate="no">{{ path(row.path) }}</p>

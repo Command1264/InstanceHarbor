@@ -110,7 +110,7 @@ defineExpose({ open })
     <h2 id="settings-profile-title">{{ title }}</h2>
 
     <template v-if="step === 'list'">
-      <p v-if="!data.profiles.length && !busy" class="profile-empty">{{ t('profiles.empty') }}</p>
+      <p v-if="!data.profiles.length" class="profile-empty">{{ busy ? '--' : t('profiles.empty') }}</p>
       <ul v-else class="profile-list">
         <li v-for="profile in data.profiles" :key="profile.id">
           <span><strong>{{ profile.name }}</strong> <span class="profile-count">{{ t('profiles.count', { count: valueCount(profile.values) }) }}</span></span>
@@ -182,7 +182,7 @@ defineExpose({ open })
     </form>
 
     <template v-else-if="step === 'choose'">
-      <p v-if="!data.profiles.length && !busy" class="profile-empty">{{ t('profiles.emptyApply') }}</p>
+      <p v-if="!data.profiles.length" class="profile-empty">{{ busy ? '--' : t('profiles.emptyApply') }}</p>
       <label v-else class="profile-name">{{ t('profiles.choose') }}
         <select v-model="chosen" name="profile-choice">
           <option v-for="profile in data.profiles" :key="profile.id" :value="profile.id">{{ profile.name }}{{ profile.id === remembered ? ' · ' + t('profiles.rememberedMark') : '' }}</option>
