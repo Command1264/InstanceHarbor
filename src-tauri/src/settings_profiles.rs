@@ -160,8 +160,10 @@ fn validate_values(values: &Values) -> Result<()> {
             return Err("InvalidSettingsProfileJava".into());
         }
     }
+    // Empty fields inherit the global settings when applied (#150), so only
+    // the filled fields are checked here; applying checks the merged values.
     if let Some(jvm) = &values.jvm {
-        jvm.arguments()?;
+        global_jvm::validate_fields(jvm)?;
     }
     if let Some(timing) = &values.timing {
         timing.validate()?;

@@ -25,6 +25,7 @@ import { applySelectionOpacity, refreshSelectionColor, refreshSelectionTheme, re
 import { displayPath } from './path-display'
 import { errorText, manage, nativeBridge, rawError, type InstanceMeta, type Jvm, type AutoRestart, type AutoRestartStatus, type LifecycleTiming, type InstanceSettings, type JavaCandidate, type Preferences, type PreferencesSnapshot } from './manager'
 import { pageHidden } from './page-visibility'
+import { advancedLines, effectiveJvm, jvmArguments, type GlobalJvm, type Inherited } from './jvm-inheritance'
 const props=defineProps<{instance?:string;instanceState?:string;instanceRun?:string;worldCommandReady?:boolean;worldRuleWork?:string;restartStatus?:AutoRestartStatus|null;instanceMeta?:InstanceMeta;preferences:Preferences;preferencesRevision:string;preferencesLoaded:boolean;preferencesReady:boolean;connected:boolean;javaCandidates:JavaCandidate[];javaChecked:boolean;refreshJava:(origin:"manual"|"background",fresh?:boolean)=>Promise<void>;retryPreferences:()=>Promise<void>}>()
 const emit=defineEmits<{(e:"language-preview",v?:LanguagePreference):void;(e:'close'):void;(e:'preferences',snapshot:PreferencesSnapshot):void;(e:'dirty',dirty:boolean):void;(e:'saving',saving:boolean):void;(e:'mutating'):void;(e:'management-changed'):void;(e:'core',name:string):void}>()
 // 'scan' is the "Server folders" tab: managed folders and the default location for new servers (#151).
@@ -205,13 +206,63 @@ type JvmMemory = number | '' | null
 type JvmDraft = { minMib: JvmMemory; maxMib: JvmMemory; gc: Jvm['gc'] }
 type JavaDraft = { java: string; port: number | null; jvm: JvmDraft; advancedJvm: string }
 const jvm=reactive<JvmDraft>({minMib:null,maxMib:null,gc:null})
+// Empty memory fields stay empty: they use the global value or the built-in default (#150).
 const minMemory = computed({
-  get: () => jvm.minMib ?? 256,
-  set: value => { jvm.minMib = value },
+  get: () => jvm.minMib ?? '',
+  set: (value: JvmMemory) => { jvm.minMib = value },
 })
 const maxMemory = computed({
-  get: () => jvm.maxMib ?? 1024,
-  set: value => { jvm.maxMib = value },
+  get: () => jvm.maxMib ?? '',
+  set: (value: JvmMemory) => { jvm.maxMib = value },
+})
+// Global memory and JVM options ("Java and JVM" in application settings, #150).
+// The instance tab reads them too, to show each field's effective value and source.
+const globalJvm=ref<GlobalJvm>()
+const globalJvmDraft=reactive<JvmDraft>({minMib:null,maxMib:null,gc:null})
+const globalAdvancedJvm=ref('')
+const globalMinMemory = computed({
+  get: () => globalJvmDraft.minMib ?? '',
+  set: (value: JvmMemory) => { globalJvmDraft.minMib = value },
+})
+const globalMaxMemory = computed({
+  get: () => globalJvmDraft.maxMib ?? '',
+  set: (value: JvmMemory) => { globalJvmDraft.maxMib = value },
+})
+function showGlobalJvm(snapshot: GlobalJvm) {
+  globalJvm.value=snapshot
+  Object.assign(globalJvmDraft,{minMib:snapshot.minMib,maxMib:snapshot.maxMib,gc:snapshot.gc})
+  globalAdvancedJvm.value=snapshot.advanced.join('\n')
+}
+function memoryValue(value: JvmMemory) { return typeof value === 'number' ? value : null }
+type GlobalJvmPayload={minMib:number|null;maxMib:number|null;gc:Jvm['gc'];advanced:string[]}
+const globalJvmPayload=computed<GlobalJvmPayload>(()=>({
+  minMib:memoryValue(globalJvmDraft.minMib),maxMib:memoryValue(globalJvmDraft.maxMib),gc:globalJvmDraft.gc,
+  advanced:advancedLines(globalAdvancedJvm.value),
+}))
+const instanceJvm=computed(()=>effectiveJvm({
+  minMib:memoryValue(jvm.minMib),maxMib:memoryValue(jvm.maxMib),gc:jvm.gc,advanced:advancedLines(advancedJvm.value),
+},globalJvm.value))
+const jvmDefaults=computed(()=>globalJvm.value?.defaults ?? {minMib:256,maxMib:1024})
+function mib(value: number) { return t('settingsPage.jvmMib',{value}) }
+function gcName(value: Jvm['gc']) {
+  return value === 'g1' ? 'G1 GC' : value === 'parallel' ? 'Parallel GC' : value === 'serial' ? 'Serial GC' : t('settingsPage.gcAuto')
+}
+function sourceText(item: Inherited<string>) {
+  return t(item.source==='instance'?'settingsPage.jvmFromInstance':item.source==='global'?'settingsPage.jvmFromGlobal':'settingsPage.jvmFromDefault',{value:item.value})
+}
+const instanceJvmText=computed(()=>{
+  const effective=instanceJvm.value
+  return {
+    minMib:sourceText({...effective.minMib,value:mib(effective.minMib.value)}),
+    maxMib:sourceText({...effective.maxMib,value:mib(effective.maxMib.value)}),
+    gc:sourceText({...effective.gc,value:gcName(effective.gc.value)}),
+    advanced:sourceText({...effective.advanced,value:effective.advanced.value.join(' ')||t('settingsPage.jvmNoFlags')}),
+    // What an empty field resolves to, shown as its placeholder and as the empty GC choice.
+    inheritedMin:sourceText(globalJvm.value?.minMib!=null?{value:mib(globalJvm.value.minMib),source:'global' as const}:{value:mib(jvmDefaults.value.minMib),source:'default' as const}),
+    inheritedMax:sourceText(globalJvm.value?.maxMib!=null?{value:mib(globalJvm.value.maxMib),source:'global' as const}:{value:mib(jvmDefaults.value.maxMib),source:'default' as const}),
+    inheritedGc:globalJvm.value?.gc?sourceText({value:gcName(globalJvm.value.gc),source:'global' as const}):gcName(null),
+    commandLine:jvmArguments(effective).join(' '),
+  }
 })
 watch([tab, () => props.instance], () => { advancedJvmOpen.value = false })
 watch(advancedJvm, value => {
@@ -607,7 +658,7 @@ const baseline=ref('')
 const savedJavaDraft = computed<JavaDraft | undefined>(() =>
   tab.value === 'java' && baseline.value ? JSON.parse(baseline.value) : undefined,
 )
-const javaFieldsReady = computed(() => Boolean(settings.revision && savedJavaDraft.value))
+const javaFieldsReady = computed(() => Boolean(settings.revision && savedJavaDraft.value && globalJvm.value))
 function javaSavePayload() {
   const { jvm: options, ...input } = javaInput.value
   const saved = savedJavaDraft.value
@@ -629,13 +680,18 @@ const editableTab=computed(()=>['appearance','cores','about','test-admins','glob
 // "Server cores" holds the core prefetch preference (#98).
 const preferencesTab=computed(()=>['appearance','cores'].includes(tab.value))
 const globalJavaDraft=computed(()=>({mode:globalJavaMode.value,manualPath:globalJavaPath.value.trim()}))
-const draftSignature=computed(()=>JSON.stringify(tab.value==='appearance'?{theme:theme.value,selectionColor:selectionColor.value,selectionOpacity:selectionOpacity.value,invalidOpacity:selectionOpacityInvalid.value?selectionOpacityInput.value:null,language:language.value,pathSeparator:pathSeparator.value,timeFormat:timeFormat.value,consoleTitleTemplate:consoleTitleTemplate.value,fastOpen:fastOpen.value}:tab.value==='cores'?corePrefetch.value:tab.value==='about'?{channel:updateChannel.value,autoCheck:updateAutoCheck.value}:tab.value==='test-admins'?testAdminDraft.value:tab.value==='global-java'?globalJavaDraft.value:tab.value==='java'?{java:settings.java,port:settings.port,jvm:{...jvm},advancedJvm:advancedJvm.value}:tab.value==='restart'?timing:tab.value==='autorestart'?autoRestart:tab.value==='initialization'?initValues.value:tab.value==='world'?{files:worldValues.value,rules:worldRuleDraft.value}:tab.value==='scan'?{scan:scanPaths(),creation:creationParent.value.trim()}:null))
+const draftSignature=computed(()=>JSON.stringify(tab.value==='appearance'?{theme:theme.value,selectionColor:selectionColor.value,selectionOpacity:selectionOpacity.value,invalidOpacity:selectionOpacityInvalid.value?selectionOpacityInput.value:null,language:language.value,pathSeparator:pathSeparator.value,timeFormat:timeFormat.value,consoleTitleTemplate:consoleTitleTemplate.value,fastOpen:fastOpen.value}:tab.value==='cores'?corePrefetch.value:tab.value==='about'?{channel:updateChannel.value,autoCheck:updateAutoCheck.value}:tab.value==='test-admins'?testAdminDraft.value:tab.value==='global-java'?{java:globalJavaDraft.value,jvm:globalJvmPayload.value}:tab.value==='java'?{java:settings.java,port:settings.port,jvm:{...jvm},advancedJvm:advancedJvm.value}:tab.value==='restart'?timing:tab.value==='autorestart'?autoRestart:tab.value==='initialization'?initValues.value:tab.value==='world'?{files:worldValues.value,rules:worldRuleDraft.value}:tab.value==='scan'?{scan:scanPaths(),creation:creationParent.value.trim()}:null))
 const draftDirty=computed(()=>baseline.value!=='' && draftSignature.value!==baseline.value)
 const dirty=computed(()=>draftDirty.value || (tab.value==='global-java' && javaSearchDirty.value))
 const folderBaseline=computed<{scan:ScanPaths;creation:string}|undefined>(()=>tab.value==='scan' && baseline.value ? JSON.parse(baseline.value) : undefined)
 const scanDirty=computed(()=>!!folderBaseline.value && JSON.stringify(scanPaths())!==JSON.stringify(folderBaseline.value.scan))
 const creationDirty=computed(()=>!!folderBaseline.value && creationParent.value.trim()!==folderBaseline.value.creation)
-const globalJavaCanSave=computed(()=>!!savedGlobalJava.value && dirty.value &&
+// "Java and JVM" saves the Java executable and the memory and JVM options separately (#150).
+const globalBaseline=computed<{java:unknown;jvm:unknown}|undefined>(()=>tab.value==='global-java' && baseline.value ? JSON.parse(baseline.value) : undefined)
+const globalJavaChanged=computed(()=>!!globalBaseline.value && JSON.stringify(globalJavaDraft.value)!==JSON.stringify(globalBaseline.value.java))
+const globalJvmChanged=computed(()=>!!globalBaseline.value && JSON.stringify(globalJvmPayload.value)!==JSON.stringify(globalBaseline.value.jvm))
+const savedGlobalJvmDraft=computed(()=>globalBaseline.value?.jvm as GlobalJvmPayload|undefined)
+const globalJavaCanSave=computed(()=>!!savedGlobalJava.value && !!globalJvm.value && dirty.value &&
   !javaPathPickerBusy.value && (!javaSearchDirty.value || javaSearchScope.value?.canSave))
 const javaCanSave = computed(() => javaFieldsReady.value && typeof settings.port === 'number' &&
   integerIn(settings.port, 1, 65535) && (dirty.value || instancePending.value?.state === 'Conflict'))
@@ -745,9 +801,10 @@ async function readSettings(origin:'manual'|'background'='background', profileCh
   if(targetTab==='java')javaReadEpoch=epoch
   try{
     if(targetTab==='global-java'){
-      const result=await manage<GlobalJava>(['global-java-settings'],origin)
+      const [result,options]=await Promise.all([manage<GlobalJava>(['global-java-settings'],origin),manage<GlobalJvm>(['global-jvm-settings'],origin)])
       if(!current())return
       showGlobalJava(result)
+      showGlobalJvm(options)
       markSaved()
       return true
     }
@@ -774,8 +831,12 @@ async function readSettings(origin:'manual'|'background'='background', profileCh
       return true
     }
     if((targetTab==='java'||targetTab==='restart'||targetTab==='autorestart') && targetName){
-      const result=await manage<InstanceSettings>(['instance-settings',targetName],origin)
+      const [result,options]=await Promise.all([
+        manage<InstanceSettings>(['instance-settings',targetName],origin),
+        targetTab==='java' ? manage<GlobalJvm>(['global-jvm-settings'],origin) : undefined,
+      ])
       if(!current())return
+      if(options)globalJvm.value=options
       showInstanceSettings(result)
       markSaved()
     }
@@ -905,6 +966,7 @@ function reset(){
   else if(tab.value==='test-admins' && testAdmins.value)showTestAdmins(testAdmins.value)
   else if(tab.value==='global-java'){
     if(savedGlobalJava.value)showGlobalJava(savedGlobalJava.value)
+    if(globalJvm.value)showGlobalJvm(globalJvm.value)
     javaSearchScope.value?.restore()
   }
   else void load()
@@ -1039,7 +1101,7 @@ async function save(confirmWorld = false, confirmScope = false){
   if(tab.value==='java' && !javaCanSave.value)return
   if(tab.value==='world'){await saveWorld(confirmWorld);return}
   if(tab.value==='global-java' && !globalJavaCanSave.value)return
-  if(tab.value==='global-java' && draftDirty.value && globalJavaMode.value==='manual' && !globalJavaPath.value.trim()){
+  if(tab.value==='global-java' && globalJavaChanged.value && globalJavaMode.value==='manual' && !globalJavaPath.value.trim()){
     error.value=t('management.javaManualPathRequired')
     message.value=failureText.value=t('settings.saveFailed')
     saveSucceeded.value=false
@@ -1075,6 +1137,8 @@ async function save(confirmWorld = false, confirmScope = false){
   let searchScopeSaved = false
   let scopeSaved = false
   let creationStage = false
+  let globalJavaSaved = false
+  let globalJvmStage = false
   try{
     if(preferencesTab.value){
       const next = {...props.preferences}
@@ -1127,10 +1191,18 @@ async function save(confirmWorld = false, confirmScope = false){
         await searchScope.persist(scopeInput)
         searchScopeSaved = true
       }
-      if(draftDirty.value){
+      if(globalJavaChanged.value){
         showGlobalJava(await manage<GlobalJava>(['save-global-java-settings',JSON.stringify({
           ...globalJavaDraft.value,
           revision:savedGlobalJava.value.revision,
+        })]))
+        globalJavaSaved = true
+      }
+      if(globalJvmChanged.value && globalJvm.value){
+        globalJvmStage = true
+        showGlobalJvm(await manage<GlobalJvm>(['save-global-jvm-settings',JSON.stringify({
+          ...globalJvmPayload.value,
+          revision:globalJvm.value.revision,
         })]))
       }
     }
@@ -1166,7 +1238,9 @@ async function save(confirmWorld = false, confirmScope = false){
     else error.value=t('settingsPage.saveFailedReason',{reason:errorText(e)})
     // Saved managed folders stay saved; only the default location remains a draft.
     if(scopeSaved && baseline.value)baseline.value=JSON.stringify({...JSON.parse(baseline.value),scan:scanPaths()})
-    message.value=failureText.value=searchScopeSaved?t('settingsPage.partialSavedJava'):scopeSaved?t('settingsPage.partialSavedFolders'):t('settings.saveFailed')
+    // A saved Java executable stays saved; only the memory and JVM options remain a draft.
+    if(globalJavaSaved && baseline.value)baseline.value=JSON.stringify({...JSON.parse(baseline.value),java:globalJavaDraft.value})
+    message.value=failureText.value=globalJvmStage&&(globalJavaSaved||searchScopeSaved)?t('settingsPage.partialSavedGlobalJvm'):searchScopeSaved?t('settingsPage.partialSavedJava'):scopeSaved?t('settingsPage.partialSavedFolders'):t('settings.saveFailed')
   }finally{
     if(searchScopeSaved)await props.refreshJava('background',true).catch(failure=>console.warn('Java list refresh failed',errorText(failure)))
     saving.value=false
@@ -1282,10 +1356,14 @@ void load()
         <div class="field">
           <label for="jvm-min">{{ t('settingsPage.minMemoryMib') }}</label>
           <div class="jvm-editor">
-            <input id="jvm-min" v-model.number="minMemory" type="number" min="64" max="1048576"
-              name="jvm-min" autocomplete="off" :disabled="!javaFieldsReady" @wheel="wheelToScroll"
-              @blur="jvm.minMib === '' && (jvm.minMib = null)">
-            <FieldDraftActions field="jvm-min" :label="t('settingsPage.minMemory')"
+            <div class="editor">
+              <input id="jvm-min" v-model.number="minMemory" type="number" min="64" max="1048576"
+                name="jvm-min" autocomplete="off" :disabled="!javaFieldsReady" @wheel="wheelToScroll"
+                :placeholder="instanceJvmText.inheritedMin" aria-describedby="jvm-min-source"
+                @blur="jvm.minMib === '' && (jvm.minMib = null)">
+              <small id="jvm-min-source" class="hint" data-jvm-source="min">{{ instanceJvmText.minMib }}</small>
+            </div>
+            <FieldDraftActions field="jvm-min" :label="t('settingsPage.minMemory')" restore-kind="global"
               :can-restore-default="javaFieldsReady && jvm.minMib !== null"
               :can-undo="!!savedJavaDraft && jvm.minMib !== savedJavaDraft.jvm.minMib"
               @restore-default="jvm.minMib = null"
@@ -1295,10 +1373,14 @@ void load()
         <div class="field">
           <label for="jvm-max">{{ t('settingsPage.maxMemoryMib') }}</label>
           <div class="jvm-editor">
-            <input id="jvm-max" v-model.number="maxMemory" type="number" min="64" max="1048576"
-              name="jvm-max" autocomplete="off" :disabled="!javaFieldsReady" @wheel="wheelToScroll"
-              @blur="jvm.maxMib === '' && (jvm.maxMib = null)">
-            <FieldDraftActions field="jvm-max" :label="t('settingsPage.maxMemory')"
+            <div class="editor">
+              <input id="jvm-max" v-model.number="maxMemory" type="number" min="64" max="1048576"
+                name="jvm-max" autocomplete="off" :disabled="!javaFieldsReady" @wheel="wheelToScroll"
+                :placeholder="instanceJvmText.inheritedMax" aria-describedby="jvm-max-source"
+                @blur="jvm.maxMib === '' && (jvm.maxMib = null)">
+              <small id="jvm-max-source" class="hint" data-jvm-source="max">{{ instanceJvmText.maxMib }}</small>
+            </div>
+            <FieldDraftActions field="jvm-max" :label="t('settingsPage.maxMemory')" restore-kind="global"
               :can-restore-default="javaFieldsReady && jvm.maxMib !== null"
               :can-undo="!!savedJavaDraft && jvm.maxMib !== savedJavaDraft.jvm.maxMib"
               @restore-default="jvm.maxMib = null"
@@ -1308,11 +1390,14 @@ void load()
         <div class="field">
           <label for="jvm-gc">{{ t('settingsPage.gc') }}</label>
           <div class="jvm-editor">
-            <select id="jvm-gc" v-model="jvm.gc" name="jvm-gc" :disabled="!javaFieldsReady">
-              <option :value="null">{{ t('settingsPage.gcAuto') }}</option><option value="parallel">Parallel GC</option>
-              <option value="g1">G1 GC</option><option value="serial">Serial GC</option>
-            </select>
-            <FieldDraftActions field="jvm-gc" :label="t('settingsPage.gc')"
+            <div class="editor">
+              <select id="jvm-gc" v-model="jvm.gc" name="jvm-gc" :disabled="!javaFieldsReady" aria-describedby="jvm-gc-source">
+                <option :value="null">{{ instanceJvmText.inheritedGc }}</option><option value="parallel">Parallel GC</option>
+                <option value="g1">G1 GC</option><option value="serial">Serial GC</option>
+              </select>
+              <small id="jvm-gc-source" class="hint" data-jvm-source="gc">{{ instanceJvmText.gc }}</small>
+            </div>
+            <FieldDraftActions field="jvm-gc" :label="t('settingsPage.gc')" restore-kind="global"
               :can-restore-default="javaFieldsReady && jvm.gc !== null"
               :can-undo="!!savedJavaDraft && jvm.gc !== savedJavaDraft.jvm.gc"
               @restore-default="jvm.gc = null"
@@ -1327,10 +1412,11 @@ void load()
           <div class="jvm-editor">
             <div class="editor">
               <textarea id="jvm-options" name="jvm-options" v-model="advancedJvm" rows="4"
-                autocomplete="off" spellcheck="false" aria-describedby="jvm-options-hint" :disabled="!javaFieldsReady"></textarea>
-              <small id="jvm-options-hint" class="hint">{{ t('settingsPage.jvmFlagsHelp') }}</small>
+                autocomplete="off" spellcheck="false" aria-describedby="jvm-options-source jvm-options-hint" :disabled="!javaFieldsReady"></textarea>
+              <small id="jvm-options-source" class="hint selectable" data-jvm-source="advanced">{{ instanceJvmText.advanced }}</small>
+              <small id="jvm-options-hint" class="hint">{{ t('settingsPage.jvmFlagsReplaceHelp') }} {{ t('settingsPage.jvmFlagsHelp') }}</small>
             </div>
-            <FieldDraftActions field="jvm-options" :label="t('settingsPage.jvmFlags')"
+            <FieldDraftActions field="jvm-options" :label="t('settingsPage.jvmFlags')" restore-kind="global"
               :can-restore-default="javaFieldsReady && advancedJvm !== ''"
               :can-undo="!!savedJavaDraft && advancedJvm !== savedJavaDraft.advancedJvm"
               @restore-default="advancedJvm = ''"
@@ -1339,6 +1425,7 @@ void load()
         </div>
       </details>
       <div class="detail-section">
+        <p v-if="javaFieldsReady" class="hint selectable" data-jvm-command-line>{{ t('settingsPage.jvmCommandLine',{args:instanceJvmText.commandLine}) }}</p>
         <OperationButton :label="t('settings.javaCheck')" :busy-label="t('action.checking')" :busy="probingJava"
           :disabled="!settings.java || !settings.revision || saving" aria-describedby="java-probe-hint" @click="probeJava" />
         <p id="java-probe-hint" class="hint">{{ t('settings.javaCheckHelp') }}</p>
@@ -1525,6 +1612,69 @@ void load()
         <JavaSearchScope ref="javaSearchScope" :connected="connected"
           :disabled="saving || javaPathPickerBusy" :path-label="pathLabel" @dirty="javaSearchDirty=$event"
           @results="openJavaDialog('results')" />
+        <section class="global-jvm" aria-labelledby="global-jvm-heading">
+          <h3 id="global-jvm-heading">{{ t('settingsPage.globalJvmHeading') }}</h3>
+          <p id="global-jvm-help" class="hint">{{ t('settingsPage.globalJvmHelp') }}</p>
+          <fieldset class="settings-fields" :disabled="!globalJvm">
+            <div class="field">
+              <label for="global-jvm-min">{{ t('settingsPage.minMemoryMib') }}</label>
+              <div class="jvm-editor">
+                <input id="global-jvm-min" v-model.number="globalMinMemory" type="number" min="64" max="1048576"
+                  name="global-jvm-min" autocomplete="off" aria-describedby="global-jvm-help" @wheel="wheelToScroll"
+                  :placeholder="t('settingsPage.jvmFromDefault',{value:mib(jvmDefaults.minMib)})"
+                  @blur="globalJvmDraft.minMib === '' && (globalJvmDraft.minMib = null)">
+                <FieldDraftActions field="global-jvm-min" :label="t('settingsPage.minMemory')"
+                  :can-restore-default="!!globalJvm && globalJvmDraft.minMib !== null"
+                  :can-undo="!!savedGlobalJvmDraft && memoryValue(globalJvmDraft.minMib) !== savedGlobalJvmDraft.minMib"
+                  @restore-default="globalJvmDraft.minMib = null"
+                  @undo="savedGlobalJvmDraft && (globalJvmDraft.minMib = savedGlobalJvmDraft.minMib)" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="global-jvm-max">{{ t('settingsPage.maxMemoryMib') }}</label>
+              <div class="jvm-editor">
+                <input id="global-jvm-max" v-model.number="globalMaxMemory" type="number" min="64" max="1048576"
+                  name="global-jvm-max" autocomplete="off" aria-describedby="global-jvm-help" @wheel="wheelToScroll"
+                  :placeholder="t('settingsPage.jvmFromDefault',{value:mib(jvmDefaults.maxMib)})"
+                  @blur="globalJvmDraft.maxMib === '' && (globalJvmDraft.maxMib = null)">
+                <FieldDraftActions field="global-jvm-max" :label="t('settingsPage.maxMemory')"
+                  :can-restore-default="!!globalJvm && globalJvmDraft.maxMib !== null"
+                  :can-undo="!!savedGlobalJvmDraft && memoryValue(globalJvmDraft.maxMib) !== savedGlobalJvmDraft.maxMib"
+                  @restore-default="globalJvmDraft.maxMib = null"
+                  @undo="savedGlobalJvmDraft && (globalJvmDraft.maxMib = savedGlobalJvmDraft.maxMib)" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="global-jvm-gc">{{ t('settingsPage.gc') }}</label>
+              <div class="jvm-editor">
+                <select id="global-jvm-gc" v-model="globalJvmDraft.gc" name="global-jvm-gc">
+                  <option :value="null">{{ t('settingsPage.gcAuto') }}</option><option value="parallel">Parallel GC</option>
+                  <option value="g1">G1 GC</option><option value="serial">Serial GC</option>
+                </select>
+                <FieldDraftActions field="global-jvm-gc" :label="t('settingsPage.gc')"
+                  :can-restore-default="!!globalJvm && globalJvmDraft.gc !== null"
+                  :can-undo="!!savedGlobalJvmDraft && globalJvmDraft.gc !== savedGlobalJvmDraft.gc"
+                  @restore-default="globalJvmDraft.gc = null"
+                  @undo="savedGlobalJvmDraft && (globalJvmDraft.gc = savedGlobalJvmDraft.gc)" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="global-jvm-options">{{ t('settingsPage.jvmFlags') }}</label>
+              <div class="jvm-editor">
+                <div class="editor">
+                  <textarea id="global-jvm-options" v-model="globalAdvancedJvm" name="global-jvm-options" rows="3"
+                    autocomplete="off" spellcheck="false" aria-describedby="global-jvm-options-hint"></textarea>
+                  <small id="global-jvm-options-hint" class="hint">{{ t('settingsPage.jvmFlagsHelp') }}</small>
+                </div>
+                <FieldDraftActions field="global-jvm-options" :label="t('settingsPage.jvmFlags')"
+                  :can-restore-default="!!globalJvm && globalAdvancedJvm !== ''"
+                  :can-undo="!!savedGlobalJvmDraft && advancedLines(globalAdvancedJvm).join('\n') !== savedGlobalJvmDraft.advanced.join('\n')"
+                  @restore-default="globalAdvancedJvm = ''"
+                  @undo="savedGlobalJvmDraft && (globalAdvancedJvm = savedGlobalJvmDraft.advanced.join('\n'))" />
+              </div>
+            </div>
+          </fieldset>
+        </section>
       </template>
       <template v-else-if="tab==='test-admins'">
         <h2>{{ t('settingsPage.testAdmins') }}</h2>
