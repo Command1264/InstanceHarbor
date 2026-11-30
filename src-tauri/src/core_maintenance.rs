@@ -1441,7 +1441,7 @@ mod tests {
         drop(running);
         // A start refuses a shared core whose bytes differ from the registration.
         assert_eq!(shared_core::open_for_launch(&b_jar, Some(&second.sha256)).unwrap_err(), "SharedCoreDigestMismatch");
-        assert!(shared_core::unused(&fixture.0).unwrap().iter().any(|core| core.path.ends_with(format!("{}.jar", second.sha256))),
+        assert!(shared_core::unused(&fixture.0, &shared_core::registered(&fixture.0)).unwrap().iter().any(|core| core.path.ends_with(format!("{}.jar", second.sha256))),
             "the core that no instance names any more can be cleared");
         assert_eq!(shared_core::remove_unused(&fixture.0, &first.sha256).unwrap_err(), "SharedCoreInUse");
         shared_core::remove_unused(&fixture.0, &second.sha256).unwrap();

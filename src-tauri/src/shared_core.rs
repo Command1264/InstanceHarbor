@@ -5,10 +5,13 @@
 //! When the instance folder is on another drive, or the link fails, the core is
 //! copied as before.
 //!
-//! The number of names of a stored file tells how many instances use it: a
-//! stored file with only its own name and no open handle is unused, and the
-//! "Clear cache" page may delete it.
+//! Only registered instances that InstanceHarbor still manages use a stored
+//! core (#156). Other names, such as an instance folder moved into a rebuild
+//! archive or a folder kept after removing management, are told apart and keep
+//! its bytes. A stored file with only its own name and no open handle may be
+//! deleted from the "Clear cache" page.
 use super::*;
+use std::collections::HashMap;
 use std::os::windows::{
     ffi::OsStrExt,
     fs::{MetadataExt, OpenOptionsExt},
@@ -16,6 +19,11 @@ use std::os::windows::{
 };
 
 pub(super) const DIRECTORY: &str = "shared-cores";
+/// Where `replace` moves the old folder of a rebuilt Agent instance.
+const ARCHIVES: &str = "agent-rebuild-archives";
+const ERROR_HANDLE_EOF: i32 = 38;
+/// The longest path a name of a file can have, in UTF-16 units.
+const LONGEST_NAME: usize = 32_768;
 const READONLY: u32 = 0x1;
 const FILE_SHARE_READ: u32 = 0x1;
 const FILE_SHARE_DELETE: u32 = 0x4;
@@ -52,6 +60,9 @@ struct RenameInfo {
 unsafe extern "system" {
     fn GetFileInformationByHandle(file: *mut std::ffi::c_void, info: *mut ByHandle) -> i32;
     fn SetFileInformationByHandle(file: *mut std::ffi::c_void, class: i32, info: *const std::ffi::c_void, size: u32) -> i32;
+    fn FindFirstFileNameW(name: *const u16, flags: u32, length: *mut u32, link: *mut u16) -> *mut std::ffi::c_void;
+    fn FindNextFileNameW(find: *mut std::ffi::c_void, length: *mut u32, link: *mut u16) -> i32;
+    fn FindClose(find: *mut std::ffi::c_void) -> i32;
 }
 
 /// The volume, file index and number of names of an open file.
@@ -190,12 +201,166 @@ pub(super) fn same_file(left: &Path, right: &Path) -> bool {
 }
 
 /// How many names besides its own the stored file of an instance core has, when
-/// `jar` is a name of the stored file of `sha256`. The detail panel shows it.
+/// `jar` is a name of the stored file of `sha256`.
+#[cfg(test)]
 pub(super) fn users(root: &Path, jar: &Path, sha256: &str) -> Option<u32> {
     let store = stored(root, sha256).ok().flatten()?;
     let (volume, index, links) = information(&inspect(jar).ok()?).ok()?;
     let (store_volume, store_index, _) = information(&inspect(&store).ok()?).ok()?;
     (volume == store_volume && index == store_index && links >= 2).then(|| links - 1)
+}
+
+/// Where the names of a stored core are, besides its own name (#156).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Holders {
+    /// Registered instances that InstanceHarbor still manages.
+    pub(super) users: u32,
+    /// Old instance folders in `agent-rebuild-archives`.
+    pub(super) archived: u32,
+    /// Any other name, for example in a folder kept after removing management.
+    pub(super) elsewhere: u32,
+}
+
+/// The core files of the registered instances that InstanceHarbor manages,
+/// counted by file identity.
+pub(super) struct Registered {
+    files: HashMap<(u32, u64), u32>,
+    /// Every registration was read. When one was not, it may use any core.
+    pub(super) complete: bool,
+}
+
+impl Registered {
+    /// The core files `jars`. A missing file uses no core.
+    pub(super) fn of(jars: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut registered = Self { files: HashMap::new(), complete: true };
+        for jar in jars {
+            match fs::symlink_metadata(&jar) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Ok(metadata) if !metadata.is_file() => continue,
+                _ => (),
+            }
+            match inspect(&jar).and_then(|file| information(&file)) {
+                Ok((volume, index, _)) => *registered.files.entry((volume, index)).or_default() += 1,
+                Err(_) => registered.complete = false,
+            }
+        }
+        registered
+    }
+}
+
+/// The core files of the instances in the server list: registered, not removed
+/// from management and inside the management scope.
+pub(super) fn registered(root: &Path) -> Registered {
+    let entries = match fs::read_dir(root.join("registry")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Registered::of([]),
+        Err(_) => return Registered { complete: false, ..Registered::of([]) },
+    };
+    let mut complete = true;
+    let mut policy = None;
+    let mut jars = Vec::new();
+    for entry in entries {
+        let found = (|| -> Result<Option<PathBuf>> {
+            let path = entry.map_err(fail)?.path();
+            if path.extension().is_none_or(|extension| extension != "json") {
+                return Ok(None);
+            }
+            let Some(name) = path.file_stem().and_then(|name| name.to_str()).filter(|name| instance_name(name)) else {
+                return Ok(None);
+            };
+            let config = instance(root, name)?;
+            if config.removed {
+                return Ok(None);
+            }
+            if policy.is_none() {
+                policy = Some(scan_policy::load(root)?.0);
+            }
+            if !scan_policy::admits_record(root, policy.as_ref().ok_or("ScanPolicyUnavailable")?, &config)? {
+                return Ok(None);
+            }
+            let directory = managed_directory(root, name, config.directory.as_deref())?;
+            Ok(Some(core_artifact::jar(&directory, &config)))
+        })();
+        match found {
+            Ok(jar) => jars.extend(jar),
+            Err(_) => complete = false,
+        }
+    }
+    let mut registered = Registered::of(jars);
+    registered.complete &= complete;
+    registered
+}
+
+/// The names of a file, as paths relative to its volume, such as `\a\b.jar`.
+fn link_names(path: &Path) -> Result<Vec<String>> {
+    let wide: Vec<u16> = verbatim(path).into_iter().chain(std::iter::once(0)).collect();
+    let mut buffer = vec![0u16; LONGEST_NAME];
+    let mut length = buffer.len() as u32;
+    let find = unsafe { FindFirstFileNameW(wide.as_ptr(), 0, &mut length, buffer.as_mut_ptr()) };
+    if find as isize == -1 {
+        return Err(file_error("list-shared-core-names", path, io::Error::last_os_error()));
+    }
+    let text = |buffer: &[u16]| String::from_utf16_lossy(&buffer[..buffer.iter().position(|&unit| unit == 0).unwrap_or(buffer.len())]);
+    let mut names = vec![text(&buffer)];
+    let result = loop {
+        length = buffer.len() as u32;
+        if unsafe { FindNextFileNameW(find, &mut length, buffer.as_mut_ptr()) } == 0 {
+            let error = io::Error::last_os_error();
+            break if error.raw_os_error() == Some(ERROR_HANDLE_EOF) {
+                Ok(names)
+            } else {
+                Err(file_error("list-shared-core-names", path, error))
+            };
+        }
+        names.push(text(&buffer));
+    };
+    unsafe { FindClose(find) };
+    result
+}
+
+/// `path` relative to its drive, lowercase and ending with a backslash, such as
+/// `\workspace\agent-rebuild-archives\`. None for a path without a drive letter.
+fn on_drive(path: &Path) -> Option<String> {
+    let text = path.to_str()?.replace('/', "\\");
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let bytes = text.as_bytes();
+    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':').then(|| {
+        let mut rest = text[2..].to_lowercase();
+        if !rest.ends_with('\\') {
+            rest.push('\\');
+        }
+        rest
+    })
+}
+
+/// Where the names of the stored file `store` are.
+fn holders(root: &Path, store: &Path, registered: &Registered) -> Result<Holders> {
+    let (volume, index, links) = information(&inspect(store)?)?;
+    let users = registered.files.get(&(volume, index)).copied().unwrap_or(0);
+    let others = links.saturating_sub(1).saturating_sub(users);
+    if others == 0 {
+        return Ok(Holders { users, ..Holders::default() });
+    }
+    // A workspace under a folder mount point has names relative to another
+    // volume; they are then all counted as elsewhere.
+    let archived = match on_drive(&root.join(ARCHIVES)) {
+        Some(archives) => link_names(store)?.iter().filter(|name| name.to_lowercase().starts_with(&archives)).count() as u32,
+        None => 0,
+    }
+    .min(others);
+    Ok(Holders { users, archived, elsewhere: others - archived })
+}
+
+/// Where the names of the stored core of `sha256` are, when `jar` is one of
+/// them. The detail panel shows it.
+pub(super) fn sharing(root: &Path, jar: &Path, sha256: &str, registered: &Registered) -> Option<Holders> {
+    let store = stored(root, sha256).ok().flatten()?;
+    let (volume, index, links) = information(&inspect(jar).ok()?).ok()?;
+    let (store_volume, store_index, _) = information(&inspect(&store).ok()?).ok()?;
+    if volume != store_volume || index != store_index || links < 2 {
+        return None;
+    }
+    holders(root, &store, registered).ok()
 }
 
 /// Opens the core JAR that a Host launches. Reading and removing names stay
@@ -272,12 +437,14 @@ pub(super) fn replace_read_only(source: &Path, destination: &Path) -> Result<()>
     Ok(())
 }
 
-/// A stored core that no instance names any more, for "Clear cache" (#29).
+/// A stored core that no registered instance uses, for "Clear cache" (#29).
 pub(super) struct Unused {
     pub(super) path: PathBuf,
     pub(super) bytes: u64,
     /// A process has the file open.
     pub(super) open: bool,
+    /// Other names keep its bytes, so it is kept (#156).
+    pub(super) holders: Holders,
 }
 
 /// Whether a process has `path` open for reading, writing or removal: an
@@ -291,8 +458,9 @@ fn held(path: &Path) -> bool {
         .is_err()
 }
 
-/// Stored cores with only their own name.
-pub(super) fn unused(root: &Path) -> Result<Vec<Unused>> {
+/// Stored cores that no registered instance uses. While a registration could
+/// not be read, only stored cores with no other name are listed.
+pub(super) fn unused(root: &Path, registered: &Registered) -> Result<Vec<Unused>> {
     let home = root.join(DIRECTORY);
     if fs::symlink_metadata(&home).is_err() {
         return Ok(Vec::new());
@@ -309,8 +477,12 @@ pub(super) fn unused(root: &Path) -> Result<Vec<Unused>> {
         let (_, _, links) = information(&file)?;
         let bytes = file.metadata().map_err(fail)?.len();
         drop(file);
-        if links == 1 {
-            found.push(Unused { open: held(&path), path, bytes });
+        if links > 1 && !registered.complete {
+            continue;
+        }
+        let holders = holders(root, &path, registered)?;
+        if holders.users == 0 {
+            found.push(Unused { open: held(&path), path, bytes, holders });
         }
     }
     found.sort_by(|left, right| left.path.cmp(&right.path));
@@ -403,5 +575,40 @@ mod tests {
         assert!(!read_only(&name) && !next.exists());
         let stored = stored(&root.0, &sha).unwrap().unwrap();
         assert_eq!((fs::read(&stored).unwrap(), names(&stored).unwrap(), read_only(&stored)), (b"old".to_vec(), 1, true));
+    }
+
+    // #156: only registered, managed instances are users. A rebuild archive and
+    // a folder kept outside the server list are named apart.
+    #[test]
+    fn names_in_rebuild_archives_and_other_folders_are_not_users() {
+        let root = folder();
+        let source = root.0.join("core.jar");
+        fs::write(&source, b"core").unwrap();
+        let sha = content_revision::revision(b"core").unwrap();
+        let [first, second, archived, kept] = [
+            root.0.join("instances").join("a"),
+            root.0.join("instances").join("b"),
+            root.0.join(ARCHIVES).join("request").join("instance"),
+            root.0.join("instances").join("removed"),
+        ].map(|folder| { fs::create_dir_all(&folder).unwrap(); folder.join("server.jar") });
+        for jar in [&first, &second, &archived, &kept] {
+            assert_eq!(place(&root.0, &source, &sha, jar).unwrap(), Placement::Linked);
+        }
+        let registered = Registered::of([first.clone(), second.clone()]);
+        let expected = Holders { users: 2, archived: 1, elsewhere: 1 };
+        assert_eq!(sharing(&root.0, &first, &sha, &registered), Some(expected));
+        assert_eq!(sharing(&root.0, &archived, &sha, &registered), Some(expected), "every name tells the same");
+        assert_eq!(sharing(&root.0, &source, &sha, &registered), None, "the source is not a name of the stored file");
+        let store = stored(&root.0, &sha).unwrap().unwrap();
+        assert_eq!(names(&store).unwrap(), 5, "names are only read, never removed");
+        // No registered user: "Clear cache" lists it, kept because of the other names.
+        let nobody = Registered::of([]);
+        let listed = unused(&root.0, &nobody).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].holders, listed[0].bytes), (Holders { users: 0, archived: 1, elsewhere: 3 }, 4));
+        assert!(unused(&root.0, &registered).unwrap().is_empty(), "registered instances use it");
+        let unread = Registered { complete: false, ..Registered::of([]) };
+        assert!(unused(&root.0, &unread).unwrap().is_empty(), "an unread registration may use it");
+        assert_eq!(remove_unused(&root.0, &sha).unwrap_err(), "SharedCoreInUse", "other names keep it");
     }
 }

@@ -1761,6 +1761,38 @@ mod tests {
         assert_eq!(confirm(root, "rebuild-agent", &raw.replace("folia-agent", "folia-agent2"), &|_| {}).unwrap_err(), "RequestConflict");
     }
 
+    // #156: rebuilding with the same core leaves another name of the shared core
+    // in the rebuild archive. The details count only registered servers.
+    #[test]
+    fn a_rebuild_archive_is_not_counted_as_a_server_sharing_the_core() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        fs::create_dir_all(root.join("instances").join("Agent").join("Lobby")).unwrap();
+        let (core, mojang) = (root.join("first.jar"), root.join("mojang.jar"));
+        fs::write(&core, b"shared official build").unwrap();
+        fs::write(&mojang, b"launcher artifact fixture").unwrap();
+        let mut agent = draft(folia(&core));
+        agent.name = "folia-agent".into();
+        agent.parent = "instances/Agent/Lobby".into();
+        agent.world_type = Some(test_preparation::WorldType::Flat);
+        let mut peer = draft(folia(&core));
+        peer.name = "folia-peer".into();
+        publish_official(root, &agent, "create-agent", &core, &mojang).unwrap();
+        publish_official(root, &peer, "create-peer", &core, &mojang).unwrap();
+        let replace = Draft { replace: true, ..serde_json::from_value(serde_json::to_value(&agent).unwrap()).unwrap() };
+        let copy = root.join("mojang-copy.jar");
+        fs::copy(&mojang, &copy).unwrap();
+        publish_official(root, &replace, "rebuild-agent", &core, &copy).unwrap();
+        let archived = root.join("agent-rebuild-archives").join("rebuild-agent").join("instance").join("server.jar");
+        assert!(shared_core::same_file(&archived, &root.join("instances").join("existing").join("folia-peer").join("server.jar")));
+
+        let snapshot = super::super::instance_snapshot::read(root, true).unwrap();
+        for name in ["folia-agent", "folia-peer"] {
+            let core = &snapshot["instances"].as_array().unwrap().iter().find(|row| row["name"] == name).unwrap()["core"];
+            assert_eq!((&core["sharedUsers"], &core["sharedArchived"], core.get("sharedElsewhere")), (&json!(2), &json!(1), None), "{name}");
+        }
+    }
+
     #[test]
     fn a_profile_fills_its_files_and_a_free_port_but_keeps_given_fields() {
         let fixture = Fixture::new();
