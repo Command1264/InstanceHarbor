@@ -11,8 +11,8 @@ mod deferred_settings;
 #[path = "core_maintenance.rs"]
 mod core_maintenance;
 pub use core_maintenance::CoreUpdatePhase;
-#[path = "prepare.rs"]
-mod prepare;
+#[path = "test_preparation.rs"]
+mod test_preparation;
 #[path = "app_update.rs"]
 mod app_update;
 #[path = "cache_cleanup.rs"]
@@ -1197,6 +1197,8 @@ fn checked_import_inner(
     Ok(ImportSource { target, port, retained: existing, explicit_directory, velocity, core_file, address, revision, _lease: lease })
 }
 
+/// `import`: registers an existing server folder. New servers are created
+/// with `create-preview` and `create-confirm` (#144).
 fn provision(root: &Path, arguments: &[String]) -> Result<Value> {
     let created_at = Some((clock() / 1_000_000) as u64);
     let [verb, name, request, input, extra @ ..] = arguments else {
@@ -1205,15 +1207,6 @@ fn provision(root: &Path, arguments: &[String]) -> Result<Value> {
     if !instance_name(name) || !token(request) {
         return Err("InstanceExcludedOrInvalid".into());
     }
-    let mut prepared = if verb == "prepare" {
-        if !extra.is_empty() {
-            return Err("InvalidPrepareRequest".into());
-        }
-        Some(prepare::Request::parse(input)?)
-    } else {
-        None
-    };
-    let replacement = prepared.as_ref().filter(|plan| plan.replace);
     let work = root.join("jobs").join(format!("{request}.json"));
     if work.exists() {
         no_redirect(&work)?;
@@ -1221,34 +1214,14 @@ fn provision(root: &Path, arguments: &[String]) -> Result<Value> {
         if existing.arguments != arguments {
             return Err("RequestConflict".into());
         }
-        if let Some(spec) = replacement {
-            if agent_rebuild::pending(root, name)? {
-                return agent_rebuild::finish(root, name, request, spec, existing);
-            }
-            if existing.complete {
-                let mut result = existing.output.ok_or("ResultUnconfirmed")?;
-                result["replayed"] = json!(true);
-                return Ok(result);
-            }
-        }
-        if let Some(spec) = prepared.as_ref().filter(|spec| spec.profile.is_some()) {
-            return agent_profiles::replay(root, name, request, spec, &work, existing);
-        }
         if !existing.complete {
             return Err("ResultUnconfirmed".into());
         }
         return Ok(json!({"workId":request,"replayed":true}));
     }
     agent_rebuild::assert_idle(root, name)?;
-    if let Some(spec) = replacement {
-        agent_rebuild::preflight(root, name, spec)?;
-    }
-    if let Some(spec) = prepared.as_mut().filter(|spec| spec.profile.is_some()) {
-        agent_profiles::resolve(root, name, spec)?;
-    }
-    let replacement = prepared.as_ref().filter(|plan| plan.replace);
-    let java = java(prepared.as_ref().map_or(input, |request| &request.java))?;
-    let import = match (verb.as_str(), extra) {
+    let java = java(input)?;
+    let source = match (verb.as_str(), extra) {
         ("import", [directory, expected_port, ..]) if extra.len() <= 4 => {
             let directory = Some(directory.as_str()).filter(|value| !value.is_empty());
             let listen_address = extra.get(3).map(String::as_str);
@@ -1258,85 +1231,14 @@ fn provision(root: &Path, arguments: &[String]) -> Result<Value> {
             {
                 return Err("ImportPreviewChanged".into());
             }
-            Some(info)
+            info
         }
-        ("import", [directory]) => Some(checked_import(root, name, Some(directory), None)?),
-        ("import", []) => Some(checked_import(root, name, None, None)?),
-        ("create" | "prepare", _) => None,
+        ("import", [directory]) => checked_import(root, name, Some(directory), None)?,
+        ("import", []) => checked_import(root, name, None, None)?,
         _ => return Err("InvalidProvisionArguments".into()),
     };
-    if import.is_none() && replacement.is_none() && record_path(root, name).exists() {
-        return Err("AlreadyManaged".into());
-    }
-    let retained_jvm = import.as_ref()
-        .and_then(|source| source.retained.as_ref())
-        .and_then(|previous| previous.jvm.clone());
-    let retained_timing = import.as_ref()
-        .and_then(|source| source.retained.as_ref())
-        .and_then(|previous| previous.timing.clone());
-    let target = match (&import, &prepared) {
-        (Some(source), _) => source.target.clone(),
-        (None, Some(request)) => request.target(root),
-        _ => root.join("instances").join(name),
-    };
-    if prepared.is_some() {
-        registration_path_available(root, name, &target)?;
-    }
-    if import.is_none() && !scan_policy::admitted_path(root, name, &target)? {
-        return Err("InstanceExcludedOrInvalid".into());
-    }
-    let create_args;
-    let extra = if let Some(request) = &prepared {
-        create_args = [request.port.to_string(), request.core_jar.clone(), request.mojang_jar.clone().unwrap_or_default()];
-        &create_args[..]
-    } else {
-        extra
-    };
-    let (port, sources) = match (verb.as_str(), extra) {
-        ("create" | "prepare", [port, core] | [port, core, _]) => {
-            if replacement.is_none() && target.exists() {
-                return Err("InstanceExists".into());
-            }
-            let port = port
-                .parse::<u16>()
-                .ok()
-                .filter(|port| *port != 0)
-                .ok_or("InvalidServerPort")?;
-            port_free(port)?;
-            let core = if prepared.is_some() { prepare::local_jar(core)? } else { fs::canonicalize(core).map_err(fail)? };
-            if !core.is_file() {
-                return Err("MissingCoreArtifact".into());
-            }
-            let profile = verified_core_profile(&core)?.ok_or("UnverifiedCreationCore")?;
-            if let Some(id) = prepared.as_ref().and_then(|request| request.profile.as_deref()) {
-                agent_profiles::validate(id, &profile)?;
-            }
-            if profile.family == "VELOCITY" {
-                return Err("UnsupportedCreationCore".into());
-            }
-            let bundled = extra.get(2).filter(|value| !value.is_empty());
-            let mojang = match (profile.mojang_sha256(), bundled) {
-                (Some(expected), Some(input)) => {
-                    let input = if prepared.is_some() { prepare::local_jar(input)? } else { fs::canonicalize(input).map_err(fail)? };
-                    if content_revision::file_revision(&input)? != expected {
-                        return Err("MojangArtifactMismatch".into());
-                    }
-                    Some(input)
-                }
-                (Some(_), None) => return Err("MissingMojangArtifact".into()),
-                (None, Some(_)) => return Err("UnexpectedMojangArtifact".into()),
-                (None, None) => None,
-            };
-            (port, Some((core, mojang, profile)))
-        }
-        ("import", _) => (import.as_ref().ok_or("InvalidProvisionArguments")?.port, None),
-        _ => return Err("InvalidProvisionArguments".into()),
-    };
-    port_unassigned(root, port, name)?;
-    let prepared_assets = match (&prepared, &sources) {
-        (Some(request), Some((_, _, profile))) => Some(request.verify(root, profile)?),
-        _ => None,
-    };
+    let retained = source.retained.as_ref();
+    port_unassigned(root, source.port, name)?;
     reserve_receipt(
         root,
         &work,
@@ -1347,69 +1249,22 @@ fn provision(root: &Path, arguments: &[String]) -> Result<Value> {
             created_at,
         },
     )?;
-    let core_profile = if let Some((core, mojang, profile)) = sources {
-        let stage = root.join("staging").join(request);
-        fs::create_dir(&stage).map_err(fail)?;
-        let staged_core = stage.join("server.jar");
-        // A new instance names the shared core of its SHA-256 (#62).
-        shared_core::place(root, &core, &profile.sha256, &staged_core).map_err(|error| {
-            if error == "CoreArtifactHashMismatch" { "CoreArtifactChanged".to_owned() } else { error }
-        })?;
-        if let Some(mojang) = mojang {
-            fs::create_dir(stage.join("cache")).map_err(fail)?;
-            let output = stage.join("cache").join(format!("mojang_{}.jar", profile.minecraft));
-            fs::copy(mojang, &output).map_err(fail)?;
-            if Some(content_revision::file_revision(&output)?.as_str()) != profile.mojang_sha256() {
-                return Err("MojangArtifactMismatch".into());
-            }
-        }
-        fs::write(stage.join("eula.txt"), "eula=true\n").map_err(fail)?;
-        if let Some((spec, assets)) = prepared.as_ref().zip(prepared_assets.as_ref()) {
-            policy_settings::write_creation_settings_for(root, &stage, port, &profile, spec.human())?;
-            spec.stage(&stage, name, &profile, assets)?;
-            let _parent = spec.hold_parent(root)?;
-            port_free(port)?;
-            if !scan_policy::admitted_path(root, name, &target)? {
-                return Err("InstanceExcludedOrInvalid".into());
-            }
-            if spec.replace {
-                let mut next = agent_rebuild::preflight(root, name, spec)?;
-                next.java = java;
-                next.core_profile = Some(profile);
-                agent_rebuild::stage(root, spec, request, &stage, next)?;
-                return agent_rebuild::finish(root, name, request, spec, read(&work)?);
-            }
-            if let Some(profile_id) = spec.profile.as_deref() {
-                return agent_profiles::publish(root, name, request, spec, &work, &stage, profile_id, java, profile);
-            }
-            core_maintenance::move_durable(&stage, &target, false)?;
-        } else {
-            policy_settings::write_creation_settings(root, &stage, port, &profile)?;
-            fs::rename(stage, &target).map_err(fail)?;
-        }
-        Some(profile)
-    } else {
-        None
-    };
-    let core_local_create = core_profile.is_some();
-    let core_profile = core_profile.or_else(|| import.as_ref().and_then(|source| source.velocity.clone()));
     save(
         &record_path(root, name),
         &Instance {
             name: name.clone(),
             java,
-            port,
-            velocity_listen_address: import.as_ref().and_then(|source| source.address).filter(|ip| *ip != Ipv4Addr::LOCALHOST),
+            port: source.port,
+            velocity_listen_address: source.address.filter(|ip| *ip != Ipv4Addr::LOCALHOST),
             removed: false,
-            jvm: retained_jvm,
-            timing: retained_timing,
-            auto_restart: import.as_ref().and_then(|source| source.retained.as_ref()).and_then(|item| item.auto_restart.clone()),
-            core_local_create,
+            jvm: retained.and_then(|previous| previous.jvm.clone()),
+            timing: retained.and_then(|previous| previous.timing.clone()),
+            auto_restart: retained.and_then(|previous| previous.auto_restart.clone()),
+            core_local_create: false,
             core_file: None,
-            core_profile,
+            core_profile: source.velocity.clone(),
             management_discovered: false,
-            directory: (prepared.is_some() || import.is_some_and(|source| source.explicit_directory))
-                .then(|| path_format::display(&target)),
+            directory: source.explicit_directory.then(|| path_format::display(&source.target)),
         },
     )?;
     save(
@@ -2693,13 +2548,15 @@ fn dispatch_with_progress(
         ("list", []) => return instance_snapshot::query(&root, false).map(|snapshot| snapshot["rows"].clone()),
         ("list", [option]) if option == "--details" => return instance_snapshot::query(&root, false),
         ("instance-snapshot", []) => return instance_snapshot::query(&root, true),
+        // Removed in #144; say so instead of reading the first argument as an instance.
+        ("create" | "prepare", _) => return Err("CommandRemoved: use create-preview and create-confirm".into()),
         _ => {}
     }
     // Configuration writes reserve the workspace-wide port namespace together.
     // Lifecycle waits never hold this lock, and readers never acquire it.
     let _port_lock = if matches!(
         verb.as_str(),
-        "create" | "prepare" | "import" | "adopt"
+        "import" | "adopt"
     ) {
         let path = root.join("port-registration.lock");
         if path.exists() {
@@ -2738,9 +2595,7 @@ fn dispatch_with_progress(
     );
     let instance_writer = matches!(
         verb.as_str(),
-        "create"
-            | "prepare"
-            | "import"
+        "import"
             | "start"
             | "start-if-current"
             | "stop"
@@ -2772,7 +2627,7 @@ fn dispatch_with_progress(
             creation::assert_idle(&root, name)?;
         }
     }
-    if instance_writer && verb != "prepare" {
+    if instance_writer {
         if let Some(name) = args.first() {
             agent_rebuild::assert_idle(&root, name)?;
         }
@@ -2801,7 +2656,7 @@ fn dispatch_with_progress(
     if let Some(result) = policy_settings::dispatch(&root, verb, args) {
         return result;
     }
-    if matches!(verb.as_str(), "create" | "prepare" | "import") {
+    if verb == "import" {
         return provision(&root, &arguments[1..]);
     }
     if verb == "jobs" && args.is_empty() {

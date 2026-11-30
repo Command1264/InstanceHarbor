@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Evidence,
@@ -45,67 +45,60 @@ function Check([bool]$Condition, [string]$Case) {
     if (!$Condition) { throw $Case }
     $report.cases.Add($Case)
 }
-function Request([string]$Name, [string]$Profile, [int]$Port = 0) {
-    @{audience='Agent';project='Lobby';instance=$Name;profile=$Profile;port=$Port} | ConvertTo-Json -Compress
+function Draft([string]$Name, [string]$Profile, [int]$Port = 0) {
+    $draft = [ordered]@{name=$Name;parent='instances/Agent/Lobby';profile=$Profile}
+    if ($Port) { $draft.port = $Port }
+    $draft | ConvertTo-Json -Compress
 }
-function Rewind-Receipt([string]$Name, [string]$Id, [bool]$ToStaging) {
-    $receiptPath=Join-Path $root "jobs/$Id.json"
-    $registration=Join-Path $root "registry/$Name.json"
-    $target=Join-Path $root "instances/Agent/Lobby/$Name"
-    $receipt=Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-    $receipt.complete=$false
-    $receipt.output=@{
-        properties=(Get-FileHash -LiteralPath (Join-Path $target 'server.properties')).Hash.ToLowerInvariant()
-        registration=(Get-Content -LiteralPath $registration -Raw | ConvertFrom-Json)
-        manifest=(Get-Content -LiteralPath (Join-Path $target 'prepare.json') -Raw | ConvertFrom-Json)
-    }
-    $receipt | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $receiptPath
-    ConvertTo-Json -InputObject $Id | Set-Content -LiteralPath (Join-Path $root "staging/agent-profile-$Name.json")
-    if ($ToStaging) { [IO.Directory]::Move($target,(Join-Path $root "staging/$Id")) }
-    [IO.File]::Delete($registration)
-}
+function Confirmation($Preview) { $Preview.confirmation | ConvertTo-Json -Depth 10 -Compress }
 
 try {
     Ih @('init') | Out-Null
-    $policy = Get-FileHash -LiteralPath (Join-Path $root 'scan-policy.json')
     foreach ($inputFile in $inputs) {
         $folder = Join-Path $root "profile-assets/$($inputFile.id)"
         $null = [IO.Directory]::CreateDirectory($folder)
         Copy-Item -LiteralPath $inputFile.source -Destination (Join-Path $folder $inputFile.file)
     }
-    Ih @('prepare','unknown','unknown-profile',(Request 'unknown' 'unknown-profile')) 'UnknownAgentProfile'
+    $null = [IO.Directory]::CreateDirectory((Join-Path $root 'instances/Agent/Lobby'))
+    Ih @('create-preview',(Draft 'unknown' 'unknown-profile')) 'UnknownAgentProfile'
+    $spigotCore = Join-Path $root 'profile-assets/spigot-1.8.8/server.jar'
+    $mismatch = [ordered]@{name='mismatch';parent='instances/Agent/Lobby';profile='paper-26.3';source=@{kind='local';path=$spigotCore}}
+    Ih @('create-preview',($mismatch | ConvertTo-Json -Compress)) 'AgentProfileCoreMismatch'
     $core = Join-Path $root 'profile-assets/paper-26.3/server.jar'
     [IO.File]::Move($core, "$core.valid")
     try {
         Set-Content -LiteralPath $core -Value 'invalid fixture'
-        Ih @('prepare','invalid','invalid-profile',(Request 'invalid' 'paper-26.3')) 'AgentProfileCoreMismatch'
+        Ih @('create-preview',(Draft 'invalid' 'paper-26.3')) 'UnverifiedCreationCore'
     } finally {
         [IO.File]::Move("$core.valid",$core,$true)
     }
     $occupier=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
     $occupier.Start()
     try {
-        Ih @('prepare','occupied','occupied-profile',(Request 'occupied' 'paper-26.3' $occupier.LocalEndpoint.Port)) 'PortOccupied'
+        Ih @('create-preview',(Draft 'occupied' 'paper-26.3' $occupier.LocalEndpoint.Port)) 'PortOccupied'
     } finally { $occupier.Stop() }
 
     $prepared = @()
-    foreach ($case in @(@{name='paper-agent';profile='paper-26.3';staged=$true},@{name='spigot-agent';profile='spigot-1.8.8';staged=$false})) {
+    foreach ($case in @(@{name='paper-agent';profile='paper-26.3'},@{name='spigot-agent';profile='spigot-1.8.8'})) {
         $name = $case.name
-        $id = "prepare-$name"
-        $payload = Request $name $case.profile
-        $command = @('prepare',$name,$id,$payload)
-        $created = Ih $command
-        Check ($created.state -eq 'Stopped' -and $created.port -gt 0 -and $created.profile -eq $case.profile) "Created $name stopped with an automatic port"
-        Rewind-Receipt $name $id $case.staged
-        Ih @('prepare',$name,"other-$id",$payload) 'AgentProfilePending'
-        Ih @('prepare',$name,$id,($payload+' ')) 'RequestConflict'
-        $recovered = Ih $command
-        Check ($recovered.replayed -and $recovered.workId -eq $id -and $created.port -eq $recovered.port -and $created.core.sha256 -eq $recovered.core.sha256) "Recovered $name with the original receipt and port"
-        $again = Ih $command
-        Check ($again.replayed -and $again.port -eq $created.port) "Completed replay for $name"
-        $prepared += @{name=$name;port=$created.port}
+        $id = "create-$name"
+        $preview = Ih @('create-preview',(Draft $name $case.profile))
+        $port = $preview.confirmation.draft.port
+        Check ($port -gt 0 -and $preview.preparation.profile -eq $case.profile -and $preview.preparation.permissionSha256) "Preview of $name fills an automatic port and the profile files"
+        $confirmation = Confirmation $preview
+        $created = Ih @('create-confirm',$id,$confirmation)
+        $registered = Ih @('status',$name)
+        Check ($created.instance -eq $name -and $registered.state -eq 'Stopped' -and $registered.port -eq $port) "Created $name stopped on its automatic port"
+        $record = Get-Content -LiteralPath (Join-Path $root "instances/Agent/Lobby/$name/prepare.json") -Raw | ConvertFrom-Json
+        Check ($record.audience -eq 'Agent' -and $record.profile -eq $case.profile -and $record.requestId -eq $id -and $record.port -eq $port) "Recorded $name as an Agent test server"
+        Ih @('create-confirm',$id,($confirmation+' ')) 'RequestConflict'
+        Ih @('create-preview',(Draft $name $case.profile)) 'InstanceExists'
+        $again = Ih @('create-confirm',$id,$confirmation)
+        Check ($again.replayed -and $again.workId -eq $id -and $again.path -eq $created.path) "Replayed $name with the original receipt"
+        $prepared += @{name=$name;port=$port}
     }
     Check ($prepared[0].port -ne $prepared[1].port) 'Automatically chosen ports are distinct'
+    $policy = Get-FileHash -LiteralPath (Join-Path $root 'scan-policy.json')
 
     $unmanaged = Join-Path $root 'instances/Agent/Fixtures/unregistered'
     $null = [IO.Directory]::CreateDirectory($unmanaged)
@@ -162,7 +155,7 @@ try {
         Check (!(Get-NetTCPConnection -LocalPort $fixture.port -State Listen -ErrorAction SilentlyContinue)) "$name port released"
         $report.runs += @{name=$name;run=$reopened.run.id;port=$fixture.port}
     }
-    Check ((Get-FileHash -LiteralPath $policy.Path).Hash -eq $policy.Hash) 'Isolated scan policy unchanged'
+    Check ((Get-FileHash -LiteralPath $policy.Path).Hash -eq $policy.Hash) 'Isolated scan policy unchanged after creation'
     $report.result='PASS'
 } catch {
     $report.error=$_.Exception.Message

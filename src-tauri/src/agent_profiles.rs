@@ -32,61 +32,29 @@ pub(super) fn validate(id: &str, core: &CoreProfile) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn resolve(root: &Path, name: &str, request: &mut prepare::Request) -> Result<()> {
-    let id = request.profile.as_deref().ok_or("UnknownAgentProfile")?;
-    let (major, hash) = definition(id)?;
-    let assets = child_directory(root, "profile-assets")
+/// The folder of an Agent profile's fixed files: `profile-assets/<id>` (#144).
+pub(super) fn assets(root: &Path, id: &str) -> Result<PathBuf> {
+    definition(id)?;
+    child_directory(root, "profile-assets")
         .and_then(|directory| child_directory(&directory, id))
-        .map_err(|error| format!("AgentProfileAssetsUnavailable: {error}"))?;
-    let artifact = |file: &str| -> Result<String> {
-        prepare::local_jar(&path_format::display(&assets.join(file)))
-            .map(|path| path_format::display(&path))
-            .map_err(|error| format!("AgentProfileArtifactUnavailable: {file}: {error}"))
-    };
-    request.core_jar = artifact("server.jar")?;
-    let core = prepare::local_jar(&request.core_jar)?;
-    if content_revision::file_revision(&core)? != hash {
-        return Err("AgentProfileCoreMismatch".into());
-    }
-    let core_profile = pinned_core_profile(hash.to_owned()).ok_or("AgentProfileCoreMismatch")?;
-    request.mojang_jar = core_profile
-        .mojang_sha256()
-        .map(|_| artifact("mojang.jar"))
-        .transpose()?;
-    request.permission_jar = artifact("luckperms.jar")?;
-    let found = presentation::discover_java(root)?;
-    request.java = found
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find_map(|row| {
-            let version = row["version"].as_str()?;
-            (row["valid"] == true && row["stable"] == true && java_major(version) == Some(major))
-                .then(|| row["path"].as_str())
-                .flatten()
-        })
-        .ok_or_else(|| format!("AgentProfileJavaUnavailable: Java {major}"))?
-        .to_owned();
-    if request.port == 0 {
-        for _ in 0..32 {
-            let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                .and_then(|listener| listener.local_addr())
-                .map_err(fail)?
-                .port();
-            match port_unassigned(root, port, name) {
-                Ok(()) => {
-                    request.port = port;
-                    break;
-                }
-                Err(error) if error == "PortAlreadyRegistered" => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        if request.port == 0 {
-            return Err("AgentProfilePortUnavailable".into());
+        .map_err(|error| format!("AgentProfileAssetsUnavailable: {error}"))
+}
+
+/// A free loopback port no other instance has registered. The confirmation
+/// checks it again under the workspace's port registration lock.
+pub(super) fn free_port(root: &Path, name: &str) -> Result<u16> {
+    for _ in 0..32 {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|listener| listener.local_addr())
+            .map_err(fail)?
+            .port();
+        match port_unassigned(root, port, name) {
+            Ok(()) => return Ok(port),
+            Err(error) if error == "PortAlreadyRegistered" => continue,
+            Err(error) => return Err(error),
         }
     }
-    Ok(())
+    Err("AgentProfilePortUnavailable".into())
 }
 
 fn pending_path(root: &Path, name: &str) -> PathBuf {
@@ -114,51 +82,13 @@ fn read_pending(root: &Path, name: &str) -> Result<Option<String>> {
     }
 }
 
-pub(super) fn publish(
-    root: &Path,
-    name: &str,
-    id: &str,
-    spec: &prepare::Request,
-    work: &Path,
-    stage: &Path,
-    profile_id: &str,
-    java_path: PathBuf,
-    core: CoreProfile,
-) -> Result<Value> {
-    let config = Instance {
-        name: name.to_owned(),
-        java: java_path,
-        port: spec.port,
-        velocity_listen_address: None,
-        removed: false,
-        jvm: None,
-        timing: None,
-        auto_restart: None,
-        core_local_create: true,
-        core_file: None,
-        management_discovered: false,
-        core_profile: Some(core),
-        directory: Some(path_format::display(&spec.target(root))),
-    };
-    let metadata = stage.join("prepare.json");
-    let mut manifest: Value = read(&metadata)?;
-    manifest["profile"] = json!(profile_id);
-    manifest["requestId"] = json!(id);
-    save(&metadata, &manifest)?;
-    let mut receipt: Receipt = read(work)?;
-    let properties = content_revision::file_revision(&stage.join("server.properties"))?;
-    receipt.output =
-        Some(json!({"registration":config,"manifest":manifest,"properties":properties}));
-    save(work, &receipt)?;
-    save(&pending_path(root, name), &id)?;
-    finish(root, name, id, spec, work, receipt, false)
-}
-
+/// Resumes a profile creation that 1.3.0 `prepare` started (#144). New
+/// creations use the regular creation journal instead.
 pub(super) fn replay(
     root: &Path,
     name: &str,
     id: &str,
-    spec: &prepare::Request,
+    target: &Path,
     work: &Path,
     receipt: Receipt,
 ) -> Result<Value> {
@@ -170,14 +100,14 @@ pub(super) fn replay(
         output["replayed"] = json!(true);
         return Ok(output);
     }
-    finish(root, name, id, spec, work, receipt, true)
+    finish(root, name, id, target, work, receipt, true)
 }
 
 fn finish(
     root: &Path,
     name: &str,
     id: &str,
-    spec: &prepare::Request,
+    target: &Path,
     work: &Path,
     mut receipt: Receipt,
     replayed: bool,
@@ -186,28 +116,27 @@ fn finish(
     let config: Instance =
         serde_json::from_value(snapshot["registration"].clone()).map_err(fail)?;
     let manifest = &snapshot["manifest"];
-    let target = spec.target(root);
+    let profile = manifest["profile"].as_str().ok_or("AgentProfileRecoveryMismatch")?;
     let core = config
         .core_profile
         .as_ref()
         .ok_or("AgentProfileRecoveryMismatch")?;
     if config.name != name
-        || config.directory.as_deref() != Some(path_format::display(&target).as_str())
-        || !spec.matches_agent(name, manifest)
+        || config.directory.as_deref() != Some(path_format::display(target).as_str())
+        || !test_preparation::matches_agent(name, manifest)
         || manifest["requestId"] != id
-        || manifest["profile"].as_str() != spec.profile.as_deref()
         || manifest["port"] != config.port
         || serde_json::to_value(core).map_err(fail)? != manifest["core"]
     {
         return Err("AgentProfileRecoveryMismatch".into());
     }
-    validate(spec.profile.as_deref().ok_or("UnknownAgentProfile")?, core)?;
+    validate(profile, core)?;
     let stage = root.join("staging").join(id);
     let record = record_path(root, name);
-    let _parents = spec.hold_parent(root)?;
+    let _parents = batch_import::hold_directories(root, target.parent().ok_or("AgentProfileRecoveryMismatch")?)?;
     let location = match (stage.exists(), target.exists()) {
-        (true, false) => &stage,
-        (false, true) => &target,
+        (true, false) => stage.as_path(),
+        (false, true) => target,
         _ => return Err("AgentProfileRecoveryMismatch".into()),
     };
     no_redirect(location)?;
@@ -236,25 +165,25 @@ fn finish(
     test_permissions::verify_staged(location, core, manifest)?;
     match read_pending(root, name)?.as_deref() {
         Some(owner) if owner == id => (),
-        None if location == &stage && !record.exists() => save(&pending_path(root, name), &id)?,
+        None if location == stage && !record.exists() => save(&pending_path(root, name), &id)?,
         _ => return Err("AgentProfileRecoveryMismatch".into()),
     }
     port_unassigned(root, config.port, name)?;
     port_free(config.port)?;
-    if !scan_policy::admitted_path(root, name, &target)? {
+    if !scan_policy::admitted_path(root, name, target)? {
         return Err("InstanceExcludedOrInvalid".into());
     }
-    registration_path_available(root, name, &target)?;
+    registration_path_available(root, name, target)?;
     if record.exists() {
-        if location == &stage
+        if location == stage
             || serde_json::to_value(instance(root, name)?).map_err(fail)?
                 != snapshot["registration"]
         {
             return Err("AgentProfileRecoveryMismatch".into());
         }
     } else {
-        if location == &stage {
-            core_maintenance::move_durable(&stage, &target, false)?;
+        if location == stage {
+            core_maintenance::move_durable(&stage, target, false)?;
         }
         save(&record, &config)?;
     }

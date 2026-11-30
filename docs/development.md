@@ -147,10 +147,10 @@ repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.h
 
 | 腳本 | 驗證內容 | 必要輸入與注意事項 |
 | --- | --- | --- |
-| `verify-agent-profile.ps1` | Agent 建服設定檔：準備、啟動、Manager 連線與未知設定檔的拒絕 | Paper 26.3、Mojang 依賴、Spigot、LuckPerms 與舊版 LuckPerms JAR |
-| `verify-agent-rebuild.ps1` | 以新版核心重建 Agent 實例並封存原始資料 | Java、新舊 Paper、Vanilla、LuckPerms JAR |
-| `verify-core-prefetch.ps1` | 核心檢查更新、安裝最新版與還原 | Java、Paper JAR、Mojang 依賴；`-Contact` 是查詢官方 API 時附上的聯絡資訊，會連線到 PaperMC |
-| `verify-world-live.ps1` | 綁定目前 run 的即時世界變更 | Paper 26.3 或 Folia 26.1.2（`-Profile`）、Mojang 依賴、Java |
+| `verify-agent-profile.ps1` | Agent 建服設定組：以 `create` 建立、自動連接埠、重送、啟動、Manager 連線與錯誤設定組的拒絕 | Paper 26.3、Mojang 依賴、Spigot、LuckPerms 與舊版 LuckPerms JAR |
+| `verify-agent-rebuild.ps1` | 以 `create` 的 `replace` 用新版核心重建 Agent 實例並封存原始資料 | 新舊 Paper、Vanilla、LuckPerms JAR |
+| `verify-core-prefetch.ps1` | 核心檢查更新、安裝最新版與還原 | Paper JAR、Mojang 依賴；`-Contact` 是查詢官方 API 時附上的聯絡資訊，會連線到 PaperMC |
+| `verify-world-live.ps1` | 綁定目前 run 的即時世界變更 | Paper 26.3 或 Folia 26.1.2（`-Profile`）、Mojang 依賴 |
 | `verify-batch-import.ps1 -ManagementFolders` | 新增管理資料夾：原生資料夾選擇器、預覽、回條與逐列導覽 | Java、Paper、Mojang、Velocity 與 Paper 依賴；呼叫同資料夾的 `verify-batch-import-window.mjs` 與 `verify-management-folder-picker.ps1`。不加 `-ManagementFolders` 的模式操作已移除的批次匯入對話框，目前無法通過 |
 | `verify-native-console.ps1 -Mode Fixture` | 原生後台視窗（xterm）的顯示與輸入；先核對 `-Runtime` 的 ConPTY 雜湊 | 證據資料夾必須是 `.evidence/native-console-<id>`；呼叫 `verify-resident-manager.ps1 -PrepareOnly` 與 `verify-native-console-window.mjs`。`-Mode Paper` 依賴已不存在的 `verify-resident-paper.ps1`，目前無法使用。已知問題：fixture 輸出 `Done` 後狀態沒有轉為 Listening，腳本在等待 150 秒後以 `ConPTY server not ready` 失敗 |
 | `verify-resident-manager.ps1` | 常駐 Manager、批次作業與故障注入（`-Fault`、`-MissingReceipt`、`-BatchLifecycle`） | 以 `tests/controlled-server.rs` 編譯測試替身，不需要伺服器 JAR；`-BatchLifecycle` 載入同資料夾的 `verify-batch-lifecycle.ps1` |
@@ -944,7 +944,8 @@ Manager 重開時先核對已進入替換交易的原請求，已取消的項目
 Agent 與腳本用兩個指令建立伺服器，流程、檢查與工作紀錄都和 GUI 的「建立實例」相同（#144）：
 
 1. `ihctl.exe <workspace> create-preview <draft-json>`：預覽，不寫入任何資料。回覆就是 GUI 確認畫面的內容
-   （`target` 完整目的地、`core`、`javaMajor`、管理資料夾選項與會一起登記的伺服器），另加 `confirmation`。
+   （`target` 完整目的地、`core`、`javaMajor`、管理資料夾選項與會一起登記的伺服器），另加 `preparation`（測試準備，見下節）、
+   `replace`（是否重建）與 `confirmation`。
 2. `ihctl.exe <workspace> create-confirm <request-id> <confirmation-json>`：把預覽回覆的 `confirmation` 原樣傳回，
    下載核心（官方來源時）並建立。`request-id` 只用小寫英數與連字號。
 
@@ -952,21 +953,29 @@ Agent 與腳本用兩個指令建立伺服器，流程、檢查與工作紀錄�
 
 | 欄位 | 必填 | 說明 |
 | --- | --- | --- |
-| `name` | 是 | 實例名稱，規則與 GUI 相同 |
-| `port` | 是 | 伺服器連接埠，須未被其他實例登記且目前空閒 |
+| `name` | 是 | 實例名稱，也是資料夾名稱，規則與 GUI 相同 |
+| `port` | 是 | 伺服器連接埠，須未被其他實例登記且目前空閒；使用 `profile` 時可省略 |
 | `parent` | 否 | 已存在的上層資料夾（不存在時回報 `ScanDirectoryUnavailable`）；省略時用「新伺服器的預設位置」，未設定時是工作區的 `instances` |
-| `source` | 是 | `{"kind":"official","family":"PAPER"｜"FOLIA"｜"PURPUR","minecraft":"26.3"}`，或 `{"kind":"local","path":"<核心 JAR>"}` |
+| `source` | 是 | `{"kind":"official","family":"PAPER"｜"FOLIA"｜"PURPUR","minecraft":"26.3"}`，或 `{"kind":"local","path":"<核心 JAR>"}`；使用 `profile` 時可省略 |
 | `testAdministrators` | 否 | `true` 或 `false`；省略時依 GUI 的預設（`instances/Agent` 底下不授權） |
 | `managementFolder` | 否 | `{"kind":"parent"}`（預設）、`{"kind":"none"}` 或 `{"kind":"folder","path":"<目的地或其上層>"}` |
+| `permissionJar` | 否 | 測試權限插件：已釘選雜湊的 LuckPerms Bukkit JAR 完整路徑（只支援 Spigot、Paper、Folia） |
+| `pluginJar`、`pluginSha256` | 否 | 專案插件 JAR 的完整路徑與 SHA-256，兩個欄位一起填；安裝為 `plugins/project-plugin.jar` |
+| `worldType` | 否 | `Flat` 或 `Normal`；省略時沿用初始化設定的世界類型 |
+| `profile` | 否 | Agent 設定組，見「Agent 建服設定組」 |
+| `replace` | 否 | `true` 時重建同名的 Agent 測服，見「重建 Agent 測服」 |
 
 - 官方來源省略 `build` 時，預覽填入該版本最新的穩定建置（Purpur 為最新成功建置）與它的 SHA-256（Purpur 為官方 MD5）。
   也可以自己帶入 `build` 與 `sha256`（Paper、Folia）或 `md5`（Purpur），不是最新建置時回報 `CreationPreviewChanged`。
-- Spigot 沒有官方下載，用 `{"kind":"local"}` 指定已核對的 BuildTools 產物；需要的 Mojang JAR 在核心旁及工作區快取中以 SHA-256 尋找。
-- 官方來源在確認時依核心版本選 Java（「應用程式設定」的全域 Java），找不到相符的 Java 時回報 `AutoJavaUnavailable`。
-- 確認時重新檢查整份預覽。工作區、連接埠或官方建置在預覽後有變動時回報 `CreationPreviewChanged`，重新預覽即可。
+- Spigot 沒有官方下載，用 `{"kind":"local"}` 指定已核對的 BuildTools 產物；需要的 Mojang JAR 在核心旁（`mojang.jar` 或
+  `mojang_<版本>.jar`）及工作區快取中以 SHA-256 尋找。本機核心只接受內建核對清單中的雜湊。
+- 新伺服器使用「應用程式設定」的全域 Java，依核心版本自動選擇；官方來源在確認時找不到相符的 Java 會回報 `AutoJavaUnavailable`。
+- 確認時重新檢查整份預覽。工作區、連接埠、官方建置或要重建的登記在預覽後有變動時回報 `CreationPreviewChanged`，重新預覽即可。
 - 用同一個 `request-id` 與相同的 `confirmation` 重送會讀回第一次的結果（`replayed: true`），內容不同則回報 `RequestConflict`。
   建立中斷時，用同一個指令重送就會續做。GUI 與 CLI 寫入同一種工作紀錄，所以中斷的建立在兩邊都會阻擋同名實例的其他寫入。
+  `ihctl.exe <workspace> create-recover <request-id>` 只用請求 ID 也能續做。
 - Agent 測試把 `parent` 指向隔離工作區的 `instances/Agent/<project>`，不要指向 Human 伺服器的資料夾。
+  Human 伺服器也用同樣的兩個指令建立，名稱與連接埠不受其他限制。
 
 下列範例需要 PowerShell 7.3 以上；Windows PowerShell 5.1 傳給原生程式的 JSON 會遺失引號。
 
@@ -981,53 +990,70 @@ $confirmation = $preview.confirmation | ConvertTo-Json -Depth 8 -Compress
 & $ihctl $workspace create-confirm create-purpur-agent $confirmation
 ```
 
-舊的依位置傳值版 `ihctl.exe <workspace> create <name> <request-id> <java> <port> <core-jar> [mojang-jar]` 本階段保留，
-供既有驗收腳本使用，之後與 `prepare` 一起由 `create-preview`／`create-confirm` 取代（#144 第二階段）。新腳本請使用上面兩個指令。
+### Agent 測服的測試準備
 
-### 從 PowerShell 準備測服
+草稿加入任一個測試準備欄位（`permissionJar`、`pluginJar`／`pluginSha256`、`worldType`、`profile`）時，建立流程另外：
 
-`ihctl.exe <workspace> prepare <managed-id> <request-id> <request-json>` 在已初始化的工作區準備一台測服並保持停止。
-請求 JSON 包含 `audience`（`Human` 或 `Agent`）、`project`、`instance`、`java`、`port`、`coreJar`、
-`permissionJar`、視核心而定的 `mojangJar`，以及專案插件的 `pluginJar` 與 `pluginSha256`。
-`worldType` 可選 `Flat` 或 `Normal`，預設 `Flat`。共用 Lobby 省略專案插件欄位。
-`managed-id` 是 2.0 管理清單識別碼，`instance` 是實際目錄名稱及 Human 的預定路由名稱。
-Human 新建核對已登記的名稱及連接埠，並保存在 `instances/Human/<project>/<instance>`。
-Agent 建立要求獨立指定用途及空閒連接埠，使用 `instances/Agent/<project>/<instance>`。
-`testAdministrators` 可選 `true` 或 `false`：省略時 Human 授予已設定的測試管理員，Agent 不授權。
-授權時依設定的開關寫入 LuckPerms 資料與 `ops.json`，內容與 GUI 建立相同，`prepare.json` 另記錄 `testAdministrators` 人數。
-一般匯入保留原入口。新建伺服器改用下一節的 `create-preview`／`create-confirm`。
+- 安裝測試權限插件與專案插件，安裝前核對 SHA-256；設定世界類型（`Flat` 使用固定的平坦地形）。
+- 在伺服器資料夾寫入 `prepare.json`，記錄用途（目的地在 `instances/Agent` 底下為 `Agent`，其他為 `Human`）、
+  專案（上層資料夾名稱）、實例名稱、連接埠、核心、世界類型、插件雜湊、測試管理員人數、設定組與請求 ID。
+  診斷、重建與舊版都讀這份紀錄。
+- 目的地在 `instances/Agent` 底下時，`server.properties` 從內建預設值產生，不套用工作區的初始化設定，避免測試結果受設定影響。
+- 同時要求測試管理員與 `permissionJar` 時，LuckPerms 資料寫在這份插件旁，不另外需要工作區的 LuckPerms 下載。
 
-使用同一個 `managed-id`、Agent 專案、實例名稱和連接埠，並在 `prepare` 請求加入
-`"replace": true`，可明確重建由 2.0 `prepare` 建立的 Agent 測服。逐台正常停止後才可重建。
-程式先核對舊實例與新素材，再封存原資料夾、登記與最後工作階段。完成時新副本保持停止。
-封存位於工作區的 `agent-rebuild-archives/<request-id>`，回覆包含封存路徑。Human、一般匯入和
-無法核對原身分的實例不能使用此入口。
-
-重建發布途中中斷時，請以原請求 ID 和完全相同的 JSON 重試。待完成的交易會阻擋這台實例的啟動及相關寫入。
-若重建尚未進入發布就失敗，原目錄保持原狀。若收到 `ResultUnconfirmed` 且沒有待發布紀錄，
-可保留原 staging 供調查，在確認原實例仍完整後用新請求 ID 再試。
-
-成功回傳原工作 ID。重送相同請求時沿用原 ID，不同內容使用相同請求 ID 會被拒絕。
-有未完成紀錄時回報 `ResultUnconfirmed` 並保留 staging 供核對。新建流程不配置 Velocity 路由。
-
-#### Agent 建服設定檔
-
-新建 Agent 實例可以傳入 `profile`，讓 `prepare` 選擇已安裝的 Java 並核對工作區內的固定素材。不填 `port` 或填 `0` 時，管理端選擇空閒的 loopback 埠，並在工作區的埠登記鎖內再次核對。回覆包含實際埠、Java 路徑、核心雜湊、設定檔與原工作 ID。
-
-| `profile` | 核心 | Java | `<workspace>/profile-assets/<profile>/` |
-| --- | --- | --- | --- |
-| `paper-26.3` | Paper 26.3 build 205 | 25 | `server.jar`、同版 `mojang.jar`、LuckPerms Bukkit 5.5.85 命名為 `luckperms.jar` |
-| `spigot-1.8.8` | Spigot 1.8.8 已核對 BuildTools 產物 | 8 | `server.jar`、LuckPerms Bukkit 5.4.145 命名為 `luckperms.jar` |
-
-素材目錄由呼叫端事先放入已核對的檔案。設定檔不下載核心或安裝 Java；找不到素材或相符 Java 時拒絕。此入口適用新建 Agent，Human、重建及手動指定 JAR 仍用既有契約。非 Lobby 的實例仍須帶入已核對的 `pluginJar` 和 `pluginSha256`。
+預覽回覆的 `preparation` 列出 `permissionSha256`、`pluginSha256`、`worldType` 與 `profile`。
 
 ```powershell
-$spec = '{"audience":"Agent","project":"Lobby","instance":"paper-agent","profile":"paper-26.3"}'
-& $ihctl $workspace prepare paper-agent prepare-paper-agent $spec
+$draft = @{
+    name = 'lobby-agent'; port = $port; parent = 'instances/Agent/Lobby'
+    source = @{ kind = 'local'; path = $paperJar }
+    permissionJar = $luckPermsJar; pluginJar = $pluginJar; pluginSha256 = $pluginSha256
+    worldType = 'Flat'; testAdministrators = $true
+} | ConvertTo-Json -Compress
+```
+
+#### Agent 建服設定組
+
+`profile` 使用工作區 `profile-assets/<profile>/` 內事先放好的固定檔案。`create-preview` 補上草稿省略的欄位：
+`source` 改為設定組的 `server.jar`、`permissionJar` 改為設定組的 `luckperms.jar`；`port` 省略或為 `0` 時選一個空閒的
+loopback 埠（重建時沿用已登記的埠）。補上的值會出現在 `confirmation`，確認時在工作區的埠登記鎖內再次核對。
+核心雜湊與設定組不符時回報 `AgentProfileCoreMismatch`；素材目錄不存在時回報 `AgentProfileAssetsUnavailable`。
+
+| `profile` | 核心 | `<workspace>/profile-assets/<profile>/` |
+| --- | --- | --- |
+| `paper-26.3` | Paper 26.3 build 205 | `server.jar`、同版 `mojang.jar`、LuckPerms Bukkit 5.5.85 命名為 `luckperms.jar` |
+| `spigot-1.8.8` | Spigot 1.8.8 已核對 BuildTools 產物 | `server.jar`、LuckPerms Bukkit 5.4.145 命名為 `luckperms.jar` |
+
+設定組不下載核心或安裝 Java；Java 與其他新伺服器一樣用全域 Java。
+
+```powershell
+$draft = '{"name":"paper-agent","parent":"instances/Agent/Lobby","profile":"paper-26.3"}'
+$preview = & $ihctl $workspace create-preview $draft | ConvertFrom-Json
+$preview.confirmation.draft.port
+& $ihctl $workspace create-confirm create-paper-agent ($preview.confirmation | ConvertTo-Json -Depth 8 -Compress)
 & $ihctl $workspace agent-list
 ```
 
-新實例保持停止。用相同請求 ID 和原 JSON 重試，可讀回首次解析的結果。發布資料夾或登記中斷時，原請求會核對當時保存的素材與身分後繼續。尚未完成暫存的請求回報 `ResultUnconfirmed`，保留暫存供核對。若外部程序已占用保留的埠，待埠釋放後用原請求重試。
+#### 重建 Agent 測服
+
+草稿加入 `"replace": true`，並使用與原測服相同的 `name`、`parent` 與 `port`，可以就地重建一台 Agent 測服。
+只接受 `instances/Agent` 底下、有 `prepare.json`（用途 `Agent`、識別碼與名稱相同）的已停止伺服器；
+Human 伺服器、一般匯入與無法核對原身分的實例不能重建（`AgentRebuildRequiresAgentFolder`、
+`AgentRebuildRequiresPreparedInstance`、`AgentRebuildIdentityChanged`）。執行中時回報 `InstanceNotConfirmedStopped`。
+
+- 程式先核對舊實例與新素材，再封存原資料夾、登記與最後的工作階段。完成時新副本保持停止，沿用原登記的 JVM、計時與自動重啟設定。
+- 封存位於工作區的 `agent-rebuild-archives/<request-id>`，回覆包含封存路徑（`archive`）。
+- 重建發布途中中斷時，用同一個 `request-id` 與相同的 `confirmation` 重送（或 `create-recover <request-id>`）即可續做。
+  待完成的交易會阻擋這台實例的啟動及相關寫入。若重建尚未進入發布就失敗，原資料夾保持原狀。
+- 收到 `ResultUnconfirmed` 且沒有待發布紀錄時，代表重建在登記交易前中斷：原測服不變，`staging` 保留給調查，
+  確認原實例完整後用新的請求 ID 再試。
+
+#### 舊版 `prepare` 與依位置傳值的 `create`
+
+1.3.0 之後的版本移除 `prepare` 與依位置傳值的 `create`（#144），Human 伺服器也不再需要登記名稱與連接埠。呼叫這兩個指令會回報 `CommandRemoved`。
+已由 `prepare` 建立的伺服器與它的 `prepare.json` 照常讀取，也可以用上一節的 `replace` 重建。
+升級前由 `prepare` 開始、尚未完成的重建或設定組建立，以 `ihctl.exe <workspace> create-recover <原請求 ID>` 續做。
+回退到 1.3.0 時，舊版照常讀取新版建立的登記與 `prepare.json`。
 
 #### Agent 資料夾清冊
 
