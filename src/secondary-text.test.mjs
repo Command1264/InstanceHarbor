@@ -15,7 +15,7 @@ const ALLOWED_ALWAYS_VISIBLE = [
   "SettingsPage.vue: {{ t('settingsPage.yamlChangedFiles') }}",
   "SettingsPage.vue: {{ t('settingsPage.scanHelp') }}",
   // Saving a new default must not suggest that existing servers move.
-  "SettingsPage.vue: {{ t('settingsPage.creationParentHelp') }}",
+  "components/CreationDefaultsSection.vue: {{ t('settingsPage.creationParentHelp') }}",
   // Fast open trades memory for speed (#56); the measured cost must be seen before turning it on.
   "SettingsPage.vue: {{ t('appearance.fastOpenHint') }}",
   // Core prefetch downloads server core JARs, not InstanceHarbor updates (#98); the hint keeps the two apart.

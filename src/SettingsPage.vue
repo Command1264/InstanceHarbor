@@ -6,7 +6,7 @@ import DisplayPreferencesFields from './components/DisplayPreferencesFields.vue'
 import FieldDraftActions from './components/FieldDraftActions.vue'
 import JavaSearchScope from './components/JavaSearchScope.vue'
 import OperationButton from './components/OperationButton.vue'
-import { formatDisplayTime, isMessageId, useAppLanguage, type TimeFormat, type LanguagePreference } from './i18n'
+import { formatDisplayTime, isMessageId, useAppLanguage, type MessageId, type TimeFormat, type LanguagePreference } from './i18n'
 import ManagementPathRows, { type PathDraft } from './components/ManagementPathRows.vue'
 import PathPickerButton from './components/PathPickerButton.vue'
 import { managementPathError, type ManagementPathKind } from './management-folders'
@@ -15,6 +15,7 @@ import { coreFamilyName } from './core-display'
 import PolicyFields from './components/PolicyFields.vue'
 import CachePanel from './components/CachePanel.vue'
 import AboutPanel from './components/AboutPanel.vue'
+import CreationDefaultsSection from './components/CreationDefaultsSection.vue'
 import type { AppUpdateStatus, UpdateChannel } from './app-update'
 import { saveUpdateSettings, showUpdateStatus, updateTabRequested } from './app-update-store'
 import WorldLiveControls from './components/WorldLiveControls.vue'
@@ -27,7 +28,16 @@ import { errorText, manage, nativeBridge, rawError, type InstanceMeta, type Jvm,
 import { pageHidden } from './page-visibility'
 const props=defineProps<{instance?:string;instanceState?:string;instanceRun?:string;worldCommandReady?:boolean;worldRuleWork?:string;restartStatus?:AutoRestartStatus|null;instanceMeta?:InstanceMeta;preferences:Preferences;preferencesRevision:string;preferencesLoaded:boolean;preferencesReady:boolean;connected:boolean;javaCandidates:JavaCandidate[];javaChecked:boolean;refreshJava:(origin:"manual"|"background",fresh?:boolean)=>Promise<void>;retryPreferences:()=>Promise<void>}>()
 const emit=defineEmits<{(e:"language-preview",v?:LanguagePreference):void;(e:'close'):void;(e:'preferences',snapshot:PreferencesSnapshot):void;(e:'dirty',dirty:boolean):void;(e:'saving',saving:boolean):void;(e:'mutating'):void;(e:'management-changed'):void;(e:'core',name:string):void}>()
-type Tab='appearance'|'global-java'|'java'|'restart'|'autorestart'|'initialization'|'world'|'core'|'scan'|'creation'|'cores'|'cache'|'test-admins'|'about'
+// 'scan' is the "Server folders" tab: managed folders and the default location for new servers (#151).
+type Tab='appearance'|'global-java'|'java'|'restart'|'autorestart'|'initialization'|'world'|'core'|'scan'|'cores'|'cache'|'test-admins'|'about'
+// Application settings are grouped in the side list in this order (#151).
+const appTabGroups:{id:string;label:MessageId;tabs:{id:Tab;label:MessageId}[]}[]=[
+  {id:'general',label:'settings.group.general',tabs:[{id:'appearance',label:'appearance.title'}]},
+  {id:'server-defaults',label:'settings.group.serverDefaults',tabs:[{id:'global-java',label:'management.globalJava'},{id:'initialization',label:'settings.initialization'},{id:'test-admins',label:'settingsPage.testAdmins'}]},
+  {id:'folders',label:'settings.group.foldersAndCores',tabs:[{id:'scan',label:'settings.scan'},{id:'cores',label:'settings.coresTab'}]},
+  {id:'maintenance',label:'settings.group.maintenance',tabs:[{id:'cache',label:'components.cache.heading'}]},
+  {id:'about',label:'settings.group.about',tabs:[{id:'about',label:'components.about.heading'}]},
+]
 type TestAdminSnapshot={administrators:TestAdministrator[];luckperms:boolean;op:boolean;permissions:string[]|null;keptPermissions?:string[];group:string;revision:string;artifacts:LuckPermsArtifact[]}
 type ScanPaths={allowPaths:string[];excludePaths:string[]}
 type ScanSnapshot={policy:ScanPaths & {allow:string[];exclude:string[];managedFolders?:boolean};revision:string;base?:string;path?:string;rows?:ScanRow[]}
@@ -43,7 +53,6 @@ type ScopePreview = {
 }
 type GlobalJavaMode = 'automatic' | 'manual'
 type GlobalJava = { java: string; revision: string; mode?: GlobalJavaMode; manualPath?: string }
-type CreationDefaults = { parent: string | null; revision: string }
 // The rail's update hint opens this page on "About and updates".
 const tab=ref<Tab>(props.instance?'java':updateTabRequested.value?'about':'appearance')
 updateTabRequested.value=false
@@ -110,17 +119,10 @@ function setJavaFromPicker(value: string) {
   if (tab.value === 'global-java') globalJavaPath.value=pathLabel(value)
   else if (tab.value === 'java') settings.java=value
 }
-const savedCreation=ref<CreationDefaults>()
-const creationParent=ref('')
-const creationPickerBusy=ref(false)
-function showCreation(snapshot: CreationDefaults) {
-  savedCreation.value=snapshot
-  creationParent.value=snapshot.parent ? pathLabel(snapshot.parent) : ''
-}
-function setCreationParent(value: string) {
-  error.value=''
-  creationParent.value=pathLabel(value)
-}
+// The default location for new servers saves on its own beside the managed folders (#151).
+const creationSection=ref<{ reset:()=>void }>()
+const creationDirty=ref(false)
+const creationSaving=ref(false)
 function pathPickerFailed() {
   error.value=t('management.pickFailed')
 }
@@ -614,18 +616,18 @@ let loadEpoch=0
 let javaReadEpoch=0
 const settingsRetry=shallowRef<{ tab:Tab; instance?:string }>()
 const retryingRead=computed(()=>settingsRetry.value?.tab===tab.value && settingsRetry.value.instance===props.instance)
-const editableTab=computed(()=>['appearance','cores','about','test-admins','global-java','java','initialization','world','scan','creation','restart','autorestart'].includes(tab.value))
+const editableTab=computed(()=>['appearance','cores','about','test-admins','global-java','java','initialization','world','scan','restart','autorestart'].includes(tab.value))
 // "Server cores" holds the core prefetch preference (#98).
 const preferencesTab=computed(()=>['appearance','cores'].includes(tab.value))
 const globalJavaDraft=computed(()=>({mode:globalJavaMode.value,manualPath:globalJavaPath.value.trim()}))
-const draftSignature=computed(()=>JSON.stringify(tab.value==='appearance'?{theme:theme.value,selectionColor:selectionColor.value,selectionOpacity:selectionOpacity.value,invalidOpacity:selectionOpacityInvalid.value?selectionOpacityInput.value:null,language:language.value,pathSeparator:pathSeparator.value,timeFormat:timeFormat.value,consoleTitleTemplate:consoleTitleTemplate.value,fastOpen:fastOpen.value}:tab.value==='cores'?corePrefetch.value:tab.value==='about'?{channel:updateChannel.value,autoCheck:updateAutoCheck.value}:tab.value==='test-admins'?testAdminDraft.value:tab.value==='global-java'?globalJavaDraft.value:tab.value==='java'?{java:settings.java,port:settings.port,jvm:{...jvm},advancedJvm:advancedJvm.value}:tab.value==='restart'?timing:tab.value==='autorestart'?autoRestart:tab.value==='initialization'?initValues.value:tab.value==='world'?{files:worldValues.value,rules:worldRuleDraft.value}:tab.value==='scan'?scanPaths():tab.value==='creation'?creationParent.value.trim():null))
+const draftSignature=computed(()=>JSON.stringify(tab.value==='appearance'?{theme:theme.value,selectionColor:selectionColor.value,selectionOpacity:selectionOpacity.value,invalidOpacity:selectionOpacityInvalid.value?selectionOpacityInput.value:null,language:language.value,pathSeparator:pathSeparator.value,timeFormat:timeFormat.value,consoleTitleTemplate:consoleTitleTemplate.value,fastOpen:fastOpen.value}:tab.value==='cores'?corePrefetch.value:tab.value==='about'?{channel:updateChannel.value,autoCheck:updateAutoCheck.value}:tab.value==='test-admins'?testAdminDraft.value:tab.value==='global-java'?globalJavaDraft.value:tab.value==='java'?{java:settings.java,port:settings.port,jvm:{...jvm},advancedJvm:advancedJvm.value}:tab.value==='restart'?timing:tab.value==='autorestart'?autoRestart:tab.value==='initialization'?initValues.value:tab.value==='world'?{files:worldValues.value,rules:worldRuleDraft.value}:tab.value==='scan'?scanPaths():null))
 const draftDirty=computed(()=>baseline.value!=='' && draftSignature.value!==baseline.value)
 const dirty=computed(()=>draftDirty.value || (tab.value==='global-java' && javaSearchDirty.value))
 const globalJavaCanSave=computed(()=>!!savedGlobalJava.value && dirty.value &&
   !javaPathPickerBusy.value && (!javaSearchDirty.value || javaSearchScope.value?.canSave))
 const javaCanSave = computed(() => javaFieldsReady.value && typeof settings.port === 'number' &&
   integerIn(settings.port, 1, 65535) && (dirty.value || instancePending.value?.state === 'Conflict'))
-watch(dirty,value=>{emit('dirty',value);if(value){saveSucceeded.value=false;if(message.value && message.value===savedText.value)message.value=''}},{immediate:true})
+watch(dirty,value=>{if(value){saveSucceeded.value=false;if(message.value && message.value===savedText.value)message.value=''}},{immediate:true})
 function worldFieldLabel(key:string){const row=world.value?.rows.find(candidate=>candidate.key===key);return row?policyLabel(row):key}
 const saveFailedMessage=computed(()=>!!message.value && message.value===failureText.value)
 function markSaved(){baseline.value=draftSignature.value}
@@ -635,10 +637,15 @@ function showUpdateSettings(status:AppUpdateStatus){
   updateAutoCheck.value=status.autoCheck
   updateLoaded.value=true
 }
-function switchTab(next:Tab){if(saving.value||next===tab.value)return;if(dirty.value){pendingTab.value=next;discardDialog.value?.showModal()}else tab.value=next}
-function discardAndContinue(){reset();emit('dirty',false);discardDialog.value?.close();if(pendingTab.value)tab.value=pendingTab.value;else if(pendingClose.value)emit('close');pendingTab.value=null;pendingClose.value=false}
-function requestClose(){if(saving.value)return;if(dirty.value){pendingTab.value=null;pendingClose.value=true;discardDialog.value?.showModal()}else emit('close')}
-function beforeUnload(event:BeforeUnloadEvent){if(dirty.value||saving.value){event.preventDefault();event.returnValue=''}}
+// The page is unsaved or busy when either block of "Server folders" is.
+const pageDirty=computed(()=>dirty.value || (tab.value==='scan' && creationDirty.value))
+const busy=computed(()=>saving.value || creationSaving.value)
+watch(pageDirty,value=>emit('dirty',value),{immediate:true})
+watch(busy,value=>emit('saving',value),{flush:'sync'})
+function switchTab(next:Tab){if(busy.value||next===tab.value)return;if(pageDirty.value){pendingTab.value=next;discardDialog.value?.showModal()}else tab.value=next}
+function discardAndContinue(){reset();creationSection.value?.reset();emit('dirty',false);discardDialog.value?.close();if(pendingTab.value)tab.value=pendingTab.value;else if(pendingClose.value)emit('close');pendingTab.value=null;pendingClose.value=false}
+function requestClose(){if(busy.value)return;if(pageDirty.value){pendingTab.value=null;pendingClose.value=true;discardDialog.value?.showModal()}else emit('close')}
+function beforeUnload(event:BeforeUnloadEvent){if(pageDirty.value||busy.value){event.preventDefault();event.returnValue=''}}
 watch(updateTabRequested,requested=>{if(requested && !props.instance){updateTabRequested.value=false;switchTab('about')}})
 onMounted(()=>{
   window.addEventListener('beforeunload',beforeUnload)
@@ -746,13 +753,6 @@ async function readSettings(origin:'manual'|'background'='background', profileCh
       const result=await manage<TestAdminSnapshot>(['test-admin-settings'],origin)
       if(!current())return
       showTestAdmins(result)
-      markSaved()
-      return true
-    }
-    if(targetTab==='creation'){
-      const result=await manage<CreationDefaults>(['creation-defaults'],origin)
-      if(!current())return
-      showCreation(result)
       markSaved()
       return true
     }
@@ -893,7 +893,6 @@ function reset(){
   else if(tab.value==='autorestart' && baseline.value)Object.assign(autoRestart,JSON.parse(baseline.value))
   else if(tab.value==='scan' && scan.value){showScan(scan.value);scanIssues.value={}}
   else if(tab.value==='test-admins' && testAdmins.value)showTestAdmins(testAdmins.value)
-  else if(tab.value==='creation' && savedCreation.value)showCreation(savedCreation.value)
   else if(tab.value==='global-java'){
     if(savedGlobalJava.value)showGlobalJava(savedGlobalJava.value)
     javaSearchScope.value?.restore()
@@ -931,7 +930,6 @@ async function saveWorld(confirmWorld: boolean) {
   const snapshot = world.value
   if (!name || !snapshot || !worldCanSave.value) return
   saving.value = true
-  emit('saving', true)
   message.value = t('action.working')
   error.value = ''
   saveSucceeded.value = false
@@ -1023,7 +1021,6 @@ async function saveWorld(confirmWorld: boolean) {
     }
   } finally {
     saving.value = false
-    emit('saving', false)
   }
 }
 async function save(confirmWorld = false, confirmScope = false){
@@ -1060,7 +1057,6 @@ async function save(confirmWorld = false, confirmScope = false){
     return
   }
   emit('mutating')
-  emit('saving',true)
   saving.value=true;message.value=t('action.working');error.value='';saveSucceeded.value=false;saveNeedsVerification.value=false
   let queued = false
   let searchScopeSaved = false
@@ -1123,11 +1119,6 @@ async function save(confirmWorld = false, confirmScope = false){
         })]))
       }
     }
-    else if(tab.value==='creation' && savedCreation.value){
-      showCreation(await manage<CreationDefaults>(['save-creation-defaults',JSON.stringify({
-        parent:creationParent.value.trim()||null,revision:savedCreation.value.revision,
-      })]))
-    }
     else if(tab.value==='about'){
       showUpdateSettings(await saveUpdateSettings(updateChannel.value,updateAutoCheck.value))
     }
@@ -1152,7 +1143,7 @@ async function save(confirmWorld = false, confirmScope = false){
     message.value=failureText.value=searchScopeSaved?t('settingsPage.partialSavedJava'):t('settings.saveFailed')
   }finally{
     if(searchScopeSaved)await props.refreshJava('background',true).catch(failure=>console.warn('Java list refresh failed',errorText(failure)))
-    saving.value=false;emit('saving',false)
+    saving.value=false
   }
   if(tab.value==='scan' && Object.keys(scanIssues.value).length)await focusScopeIssue()
   if(tab.value==='global-java' && !saveSucceeded.value){
@@ -1160,13 +1151,24 @@ async function save(confirmWorld = false, confirmScope = false){
     javaSearchScope.value?.focusIssue()
   }
 }
+const restoreDisabled=computed(()=>saving.value || !editableTab.value || (!baseline.value && !javaSearchDirty.value))
+const saveDisabled=computed(()=>saving.value || !props.connected || !editableTab.value || (preferencesTab.value && (!props.preferencesReady || preferencesConflict.value))
+  || (tab.value==='appearance' && selectionOpacityInvalid.value) || (tab.value==='java' && !javaCanSave.value)
+  || ((tab.value==='restart'||tab.value==='autorestart') && (!settings.revision||!baseline.value)) || (tab.value==='autorestart' && !autoRestartPayload.value)
+  || (tab.value==='world' && !worldCanSave.value) || (tab.value==='initialization' && (!init.value || !dirty.value))
+  || (tab.value==='scan' && (!scan.value || scopeSavingStart.value || scanPickerBusy.value || !dirty.value))
+  || (tab.value==='global-java' && !globalJavaCanSave.value) || (tab.value==='test-admins' && (!testAdmins.value || !dirty.value || testAdminFetching.value))
+  || (tab.value==='about' && (!updateLoaded.value || !dirty.value)))
 void load()
 </script>
 <template>
   <header class="page-head"><div><h1>{{ instance ? t('settings.instanceTitle', { name: instance }) : t('nav.settings') }}</h1></div><button v-if="instance" @click="requestClose">{{ t('settings.back') }}</button></header>
     <div class="settings-layout"><nav class="settings-nav" :aria-label="t('settings.category')">
       <template v-if="instance"><button :aria-current="tab==='java'?'page':undefined" @click="switchTab('java')">{{ t('settings.java') }}</button><button :aria-current="tab==='restart'?'page':undefined" @click="switchTab('restart')">{{ t('settings.restart') }}</button><button :aria-current="tab==='autorestart'?'page':undefined" @click="switchTab('autorestart')">{{ t('settings.autoRestart') }}</button><button :aria-current="tab==='world'?'page':undefined" @click="switchTab('world')">{{ t('settings.world') }}</button><button :aria-current="tab==='core'?'page':undefined" @click="switchTab('core')">{{ t('settings.core') }}</button></template>
-      <template v-else><button :aria-current="tab==='appearance'?'page':undefined" @click="switchTab('appearance')">{{ t('appearance.title') }}</button><button :aria-current="tab==='global-java'?'page':undefined" @click="switchTab('global-java')">{{ t('management.globalJava') }}</button><button :aria-current="tab==='test-admins'?'page':undefined" @click="switchTab('test-admins')">{{ t('settingsPage.testAdmins') }}</button><button :aria-current="tab==='initialization'?'page':undefined" @click="switchTab('initialization')">{{ t('settings.initialization') }}</button><button :aria-current="tab==='scan'?'page':undefined" @click="switchTab('scan')">{{ t('settings.scan') }}</button><button :aria-current="tab==='creation'?'page':undefined" @click="switchTab('creation')">{{ t('settingsPage.creationTab') }}</button><button :aria-current="tab==='cores'?'page':undefined" @click="switchTab('cores')">{{ t('settings.coresTab') }}</button><button :aria-current="tab==='cache'?'page':undefined" @click="switchTab('cache')">{{ t('components.cache.heading') }}</button><button :aria-current="tab==='about'?'page':undefined" @click="switchTab('about')">{{ t('components.about.heading') }}</button></template>
+      <template v-else><div v-for="group in appTabGroups" :key="group.id" class="settings-nav-group" role="group" :aria-labelledby="'settings-group-'+group.id">
+        <span :id="'settings-group-'+group.id" class="settings-nav-heading">{{ t(group.label) }}</span>
+        <button v-for="item in group.tabs" :key="item.id" :aria-current="tab===item.id?'page':undefined" @click="switchTab(item.id)">{{ t(item.label) }}</button>
+      </div></template>
       </nav><OverlayScroll ref="settingsScroll" class="settings-scroll" :label="t('settings.content')"><section class="sheet" :aria-busy="saving">
       <OperationButton v-if="preferencesTab && connected && (preferencesConflict || !preferencesReady || error)"
         :label="t('action.retryRead')" :busy-label="t('activity.loading')" :busy="retryingRead" @click="retrySettings()" />
@@ -1431,7 +1433,9 @@ void load()
         </fieldset>
       </template>
       <template v-else-if="tab==='scan'">
-        <h2>{{ t('management.paths') }}</h2>
+        <h2>{{ t('settings.scan') }}</h2>
+        <section class="settings-block" aria-labelledby="scan-heading">
+        <h3 id="scan-heading">{{ t('management.paths') }}</h3>
         <p id="scan-help" class="hint">{{ t('settingsPage.scanHelp') }}</p>
           <ManagementPathRows v-for="kind in scanKinds" :key="kind" :kind="kind" :rows="scanDraft[kind]"
             :busy="!scan || scanPickerBusy || scopeSavingStart" :issues="scanIssues"
@@ -1440,29 +1444,11 @@ void load()
           <p v-if="scan && (scan.policy.allow.length || scan.policy.exclude.length)" class="hint">{{ t('settingsPage.scanNameRules', { allow: scanNameList(scan.policy.allow), exclude: scanNameList(scan.policy.exclude) }) }}</p>
         <OperationButton v-if="!scan && error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
           :busy="retryingRead" @click="retrySettings" />
-      </template>
-      <template v-else-if="tab==='creation'">
-        <h2>{{ t('settingsPage.creationTab') }}</h2>
-        <fieldset class="settings-fields" :disabled="!savedCreation">
-          <div class="field">
-            <label for="creation-parent">{{ t('settingsPage.creationParent') }}</label>
-            <div class="editor">
-              <div class="settings-path-editor">
-                <input id="creation-parent" v-model.trim="creationParent" name="creation-parent" autocomplete="off"
-                  spellcheck="false" :placeholder="t('settingsPage.creationParentDefault')" aria-describedby="creation-parent-help"
-                  :readonly="creationPickerBusy">
-                <PathPickerButton :current="creationParent || 'instances'" kind="folder" :disabled="creationPickerBusy"
-                  @picking="creationPickerBusy=$event" @failed="pathPickerFailed" @selected="setCreationParent" />
-              </div>
-              <button type="button" :disabled="creationPickerBusy || !creationParent" @click="creationParent=''">
-                {{ t('settingsPage.creationParentClear') }}
-              </button>
-            </div>
-          </div>
-          <p id="creation-parent-help" class="hint">{{ t('settingsPage.creationParentHelp') }}</p>
-        </fieldset>
-        <OperationButton v-if="!savedCreation && error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
-          :busy="retryingRead" @click="retrySettings" />
+        <p v-if="error && !pickerDialog?.open" role="alert" class="form-error">{{ error }}</p>
+        <div class="settings-footer section-actions"><span role="status" :class="{'save-success':saveSucceeded,'save-failure':saveFailedMessage}">{{ message }}</span><div class="actions"><button type="button" :disabled="restoreDisabled" :title="t('settings.restoreTitle')" @click="reset">{{ t('action.restore') }}</button><button type="button" class="primary" :disabled="saveDisabled" @click="save()">{{ t('action.save') }}</button></div></div>
+        </section>
+        <CreationDefaultsSection ref="creationSection" :connected="connected" :path-separator="preferences.pathSeparator"
+          @dirty="creationDirty=$event" @saving="creationSaving=$event" @mutating="emit('mutating')" />
       </template>
       <template v-else-if="tab==='global-java'">
         <h2>{{ t('management.globalJava') }}</h2>
@@ -1516,9 +1502,9 @@ void load()
         </section>
       </AboutPanel>
       <template v-else><h2>{{ t('settings.core') }}</h2><button v-if="instance" type="button" :disabled="!connected" @click="emit('core',instance)">{{ t('settingsPage.openCoreMaintenance') }}</button></template>
-      <p v-if="error && !pickerDialog?.open" role="alert" class="form-error">{{ error }}</p>
+      <p v-if="error && !pickerDialog?.open && tab!=='scan'" role="alert" class="form-error">{{ error }}</p>
     </fieldset></section></OverlayScroll></div>
-  <div v-if="tab!=='cache'" class="settings-footer"><span role="status" :class="{'save-success':saveSucceeded,'save-warning':saveNeedsVerification,'save-failure':saveFailedMessage}">{{ message }}</span><div class="actions"><button :disabled="saving || !editableTab || (!baseline && !javaSearchDirty)" @click="reset" :title="instance?undefined:t('settings.restoreTitle')">{{ instance?t('action.cancelChanges'):t('action.restore') }}</button><button class="primary" :disabled="saving || !connected || !editableTab || (preferencesTab && (!preferencesReady || preferencesConflict)) || (tab==='appearance' && selectionOpacityInvalid) || (tab==='java' && !javaCanSave) || ((tab==='restart'||tab==='autorestart')&&(!settings.revision||!baseline)) || (tab==='autorestart' && !autoRestartPayload) || (tab==='world' && !worldCanSave) || (tab==='initialization'&&(!init || !dirty)) || (tab==='scan' && (!scan || scopeSavingStart || scanPickerBusy || !dirty)) || (tab==='global-java' && !globalJavaCanSave) || (tab==='creation' && (!savedCreation || !dirty || creationPickerBusy)) || (tab==='test-admins' && (!testAdmins || !dirty || testAdminFetching)) || (tab==='about' && (!updateLoaded || !dirty))" @click="save()">{{ tab==='world' ? t('action.saveShort') : t('action.save') }}</button></div></div>
+  <div v-if="tab!=='cache' && tab!=='scan'" class="settings-footer"><span role="status" :class="{'save-success':saveSucceeded,'save-warning':saveNeedsVerification,'save-failure':saveFailedMessage}">{{ message }}</span><div class="actions"><button :disabled="restoreDisabled" @click="reset" :title="instance?undefined:t('settings.restoreTitle')">{{ instance?t('action.cancelChanges'):t('action.restore') }}</button><button class="primary" :disabled="saveDisabled" @click="save()">{{ tab==='world' ? t('action.saveShort') : t('action.save') }}</button></div></div>
   <dialog ref="scopeConfirmDialog" class="scope-confirm" aria-labelledby="scope-confirm-title"
     @cancel.prevent="!saving && scopeConfirmDialog?.close()" @close="scopePlan=undefined">
     <h2 id="scope-confirm-title">{{ t('management.scopeConfirm') }}</h2>
