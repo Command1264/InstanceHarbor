@@ -23,7 +23,7 @@ export const instancesMessages = {
   'instances.removed.java': ['Java', 'Java'],
   'instances.removed.javaPlaceholder': ['選擇 Java', 'Choose Java'],
   'instances.removed.javaSaved': ['{path}（原本的設定）', '{path} (previous setting)'],
-  'instances.removed.noJava': ['找不到可用的 Java。請在「應用程式設定 → 全域 Java」核對搜尋範圍。', 'No usable Java was found. In Application settings → Global Java, check the search scope.'],
+  'instances.removed.noJava': ['找不到可用的 Java。請在「應用程式設定 → Java 與 JVM」核對搜尋範圍。', 'No usable Java was found. In Application settings → Java and JVM, check the search scope.'],
   'instances.removed.restore': ['恢復管理', 'Restore management'],
   'instances.removed.restoring': ['正在恢復', 'Restoring'],
   'instances.removed.restored': ['{name} 已恢復管理', '{name} is managed again'],
