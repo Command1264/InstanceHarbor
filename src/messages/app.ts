@@ -57,6 +57,7 @@ export const appMessages = {
   'app.forceStopError': ['無法確認強制停止：{error}。請核對目前狀態後再試。', 'Could not confirm the force stop: {error}. Check the current state and try again.'],
   'app.create.checkingPath': ['正在核對建立路徑', 'Checking the creation path'],
   'app.create.invalidName': ['實例名稱不符合命名規則。請使用小寫英文字母、數字、連字號或句點，不以句點結尾，並避開 Windows 保留名稱。', 'The instance name does not follow the naming rules. Use lowercase English letters, digits, hyphens, or periods, do not end with a period, and avoid reserved Windows names.'],
+  'app.create.noSuccessful': ['這個版本目前沒有可下載的成功建置。請另選版本。', 'This version has no successful build available to download. Choose another version.'],
   'app.create.noStable': ['這個版本目前沒有可下載的穩定建置。請另選版本。', 'This version has no stable build available to download. Choose another version.'],
   'app.create.sourceIncomplete': ['無法完整取得官方核心來源。請核對網路連線後重試，或選用已驗證的本機 JAR。', 'Could not fully fetch the official core source. Check the network connection and try again, or use a verified local JAR.'],
   'app.create.digestMismatch': ['下載檔案與官方資料不符，無法建立實例。請重新預覽後重試。', 'The downloaded file does not match the official data, so the instance cannot be created. Preview again and retry.'],

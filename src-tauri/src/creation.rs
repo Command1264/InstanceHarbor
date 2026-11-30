@@ -1,4 +1,5 @@
-//! Preview and journaled publication of servers created by the GUI.
+//! Preview and journaled publication of new servers. The GUI and the CLI
+//! (`create-preview` and `create-confirm`, #144) use the same checks.
 use super::*;
 use std::collections::BTreeMap;
 
@@ -54,7 +55,30 @@ impl ManagementChoice {
 enum Source {
     Local { path: String },
     Download { family: String, minecraft: String },
-    Official { family: String, minecraft: String, build: String, sha256: String },
+    /// Paper and Folia name the build by its SHA-256; Purpur by the MD5 its API
+    /// publishes (#144). Exactly one of the two is present.
+    Official {
+        family: String,
+        minecraft: String,
+        build: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        md5: Option<String>,
+    },
+}
+
+impl Source {
+    fn official_md5(&self) -> Option<&str> {
+        match self {
+            Self::Official { md5, .. } => md5.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+fn lower_hex(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 #[derive(Deserialize)]
@@ -205,18 +229,31 @@ fn read_source(root: &Path, source: &Source, verify_latest: bool) -> Result<(Cor
             let (core, mojang_url) = core_source::fixed_creation_target(family, minecraft)?;
             Ok((core, Assets::Download { mojang_url }))
         }
-        Source::Official { family, minecraft, build, sha256 } => {
+        Source::Official { family, minecraft, build, sha256, md5 } => {
             let build_number = build.parse::<u64>().ok().filter(|id| *id != 0 && id.to_string() == *build);
-            if !matches!(family.as_str(), "PAPER" | "FOLIA") || minecraft.len() > 32
+            let digest = match (family.as_str(), sha256, md5) {
+                ("PAPER" | "FOLIA", Some(sha256), None) => lower_hex(sha256, 64),
+                ("PURPUR", None, Some(md5)) => lower_hex(md5, 32),
+                _ => false,
+            };
+            if !digest || minecraft.len() > 32
                 || minecraft.split('.').count() < 2
                 || !minecraft.split('.').all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-                || build_number.is_none() || sha256.len() != 64
-                || !sha256.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                || build_number.is_none()
             {
                 return Err("InvalidGuiCreationArguments".into());
             }
-            let core = CoreProfile { unverified: false, java: None, family: family.clone(), minecraft: minecraft.clone(), build: build.clone(), sha256: sha256.clone() };
-            if verify_latest && core_source::latest_creation_core(family, minecraft)? != core {
+            // A Purpur core's SHA-256 stays empty until its verified download.
+            let core = CoreProfile {
+                unverified: false, java: None, family: family.clone(), minecraft: minecraft.clone(),
+                build: build.clone(), sha256: sha256.clone().unwrap_or_default(),
+            };
+            let current = match md5 {
+                _ if !verify_latest => true,
+                Some(md5) => core_source::latest_purpur_creation(minecraft)? == (build.clone(), md5.clone()),
+                None => core_source::latest_creation_core(family, minecraft)? == core,
+            };
+            if !current {
                 return Err("CreationPreviewChanged".into());
             }
             Ok((core, Assets::Official))
@@ -662,7 +699,9 @@ fn confirm(root: &Path, work: &str, raw: &str, progress: &dyn Fn(CreationPhase))
             }
             Assets::Official => {
                 global_java::resolve(root, &checked.core)?;
-                prepared = Some(core_source::prepare_creation_download(root, &checked.core, progress)?);
+                prepared = Some(core_source::prepare_creation_download(
+                    root, &checked.core, draft.source.official_md5(), progress,
+                )?);
             }
             Assets::Local { .. } => {}
         }
@@ -688,10 +727,24 @@ fn confirm(root: &Path, work: &str, raw: &str, progress: &dyn Fn(CreationPhase))
         progress(CreationPhase::Creating);
         return finish(root, work, &receipt_path, receipt, &draft, true);
     }
-    let inspection = inspect_source(root, &draft, false)?;
+    let mut inspection = inspect_source(root, &draft, false)?;
     if inspection.revision != revision {
         return Err("CreationPreviewChanged".into());
     }
+    let prepared = match prepared {
+        Some((profile, files)) => {
+            // Only a Purpur download adds its SHA-256; the rest is the previewed build.
+            let previewed = CoreProfile { sha256: profile.sha256.clone(), ..inspection.core.clone() };
+            if previewed != profile
+                || (!inspection.core.sha256.is_empty() && inspection.core.sha256 != profile.sha256)
+            {
+                return Err("CreationPreviewChanged".into());
+            }
+            inspection.core = profile;
+            Some(files)
+        }
+        None => None,
+    };
     progress(CreationPhase::Creating);
     let (mut staged, publication) = stage(root, &inspection, &draft, work, prepared)?;
     let receipt = Receipt {
@@ -724,6 +777,49 @@ fn recover(root: &Path, work: &str) -> Result<Value> {
     confirm(root, work, raw, &|_| {})
 }
 
+/// Fills what `create-preview` lets a request leave out (#144): `parent` (the
+/// default folder for new servers) and, for an official source without `build`
+/// and digest, the newest official build.
+fn complete_draft(root: &Path, mut value: Value) -> Result<Value> {
+    let object = value.as_object_mut().ok_or("InvalidGuiCreationArguments")?;
+    if !object.contains_key("parent") {
+        object.insert("parent".into(), json!(creation_defaults::parent(root)?));
+    }
+    let Some(source) = object.get_mut("source").and_then(Value::as_object_mut) else { return Ok(value) };
+    let missing = ["build", "sha256", "md5"].iter().all(|key| !source.contains_key(*key));
+    if source.get("kind").and_then(Value::as_str) != Some("official") || !missing {
+        return Ok(value);
+    }
+    let text = |key: &str| source.get(key).and_then(Value::as_str).map(str::to_owned)
+        .ok_or_else(|| "InvalidGuiCreationArguments".to_owned());
+    let (family, minecraft) = (text("family")?, text("minecraft")?);
+    match family.as_str() {
+        "PURPUR" => {
+            let (build, md5) = core_source::latest_purpur_creation(&minecraft)?;
+            source.insert("build".into(), json!(build));
+            source.insert("md5".into(), json!(md5));
+        }
+        "PAPER" | "FOLIA" => {
+            let core = core_source::latest_creation_core(&family, &minecraft)?;
+            source.insert("build".into(), json!(core.build));
+            source.insert("sha256".into(), json!(core.sha256));
+        }
+        _ => return Err("UnsupportedCreationCore".into()),
+    }
+    Ok(value)
+}
+
+/// `create-preview` (#144): the GUI's preview for scripts and agents. The reply
+/// adds `confirmation`, the exact input of `create-confirm`.
+fn cli_preview(root: &Path, raw: &str) -> Result<Value> {
+    let value = complete_draft(root, parse(raw)?)?;
+    let draft: Draft = serde_json::from_value(value).map_err(|_| "InvalidGuiCreationArguments")?;
+    let inspection = inspect(root, &draft)?;
+    let mut reply = report(&inspection);
+    reply["confirmation"] = json!({"draft":draft,"revision":inspection.revision});
+    Ok(reply)
+}
+
 pub(super) fn dispatch(
     root: &Path,
     verb: &str,
@@ -735,9 +831,12 @@ pub(super) fn dispatch(
         // Changing only the management folder keeps the core the preview already checked
         // against the official source; confirmation never repeats that check either.
         ("gui-create-rescope", [raw]) => parse(raw).and_then(|draft| inspect_source(root, &draft, false)).map(|inspection| report(&inspection)),
-        ("gui-create-confirm", [work, raw]) => confirm(root, work, raw, progress),
+        ("create-preview", [raw]) => cli_preview(root, raw),
+        // The CLI confirms through the GUI's job, so both resume and replay the same request (#144).
+        ("gui-create-confirm" | "create-confirm", [work, raw]) => confirm(root, work, raw, progress),
         ("gui-create-recover", [work]) => recover(root, work),
-        ("gui-create-preview" | "gui-create-rescope" | "gui-create-confirm" | "gui-create-recover", _) => {
+        ("gui-create-preview" | "gui-create-rescope" | "gui-create-confirm" | "gui-create-recover"
+            | "create-preview" | "create-confirm", _) => {
             Err("InvalidGuiCreationArguments".into())
         }
         _ => return None,
@@ -888,7 +987,7 @@ mod tests {
         other_server(&parent.join("neighbor"));
         // Not the newest stable build: a full preview would query the official source.
         let mut draft = draft(Source::Official {
-            family: "FOLIA".into(), minecraft: "26.3".into(), build: "26".into(), sha256: "a".repeat(64),
+            family: "FOLIA".into(), minecraft: "26.3".into(), build: "26".into(), sha256: Some("a".repeat(64)), md5: None,
         });
         let rescope = |draft: &Draft| dispatch(root, "gui-create-rescope", &[serde_json::to_string(draft).unwrap()], &|_| {}).unwrap();
         let default = rescope(&draft).unwrap();
@@ -1144,7 +1243,7 @@ mod tests {
         let hash = content_revision::file_revision(&core).unwrap();
         let mojang_hash = content_revision::file_revision(&mojang).unwrap();
         let draft = draft(Source::Official {
-            family: "FOLIA".into(), minecraft: "26.3".into(), build: "26".into(), sha256: hash,
+            family: "FOLIA".into(), minecraft: "26.3".into(), build: "26".into(), sha256: Some(hash), md5: None,
         });
         let inspected = inspect_source(root, &draft, false).unwrap();
         assert_eq!(report(&inspected)["initializationDefaults"], false);
@@ -1163,6 +1262,71 @@ mod tests {
         fs::write(stage.path.join("cache/mojang_26.3.jar"), b"changed").unwrap();
         assert!(verified_publication(&stage.path, &inspected.core, &publication.hashes).is_err());
         assert!(!record_path(root, &draft.name).exists());
+    }
+
+    // #144: Purpur names its build by the official MD5; Paper and Folia keep the SHA-256.
+    #[test]
+    fn official_sources_name_the_build_by_the_digest_of_their_family() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let official = |family: &str, sha256: Option<&str>, md5: Option<&str>| draft(Source::Official {
+            family: family.into(), minecraft: "26.3".into(), build: "12".into(),
+            sha256: sha256.map(str::to_owned), md5: md5.map(str::to_owned),
+        });
+        let (sha256, md5, upper) = ("a".repeat(64), "b".repeat(32), "B".repeat(32));
+        let purpur = inspect_source(root, &official("PURPUR", None, Some(&md5)), false).unwrap();
+        assert_eq!((purpur.core.family.as_str(), purpur.core.sha256.as_str()), ("PURPUR", ""));
+        assert!(inspect_source(root, &official("PAPER", Some(&sha256), None), false).is_ok());
+        for (family, sha256, md5) in [
+            ("PURPUR", Some(sha256.as_str()), None), ("PURPUR", None, Some(upper.as_str())),
+            ("PAPER", None, Some(md5.as_str())), ("PAPER", Some(sha256.as_str()), Some(md5.as_str())),
+            ("SPIGOT", Some(sha256.as_str()), None), ("PURPUR", None, None),
+        ] {
+            assert_eq!(inspect_source(root, &official(family, sha256, md5), false).err().as_deref(),
+                Some("InvalidGuiCreationArguments"), "{family}");
+        }
+        // A request saved before #144 still reads, and a Paper draft keeps its serialized form.
+        let legacy = r#"{"kind":"official","family":"PAPER","minecraft":"26.3","build":"12","sha256":"x"}"#;
+        assert_eq!(serde_json::to_string(&serde_json::from_str::<Source>(legacy).unwrap()).unwrap(), legacy);
+    }
+
+    #[test]
+    fn a_cli_draft_without_parent_uses_the_default_folder_and_keeps_a_named_build() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let source = json!({"kind":"official","family":"PURPUR","minecraft":"26.3","build":"7","md5":"c".repeat(32)});
+        let filled = complete_draft(root, json!({"name":"purpur-new","port":1,"source":source})).unwrap();
+        assert_eq!(filled["parent"], "instances");
+        assert_eq!(filled["source"], source);
+        let local = json!({"name":"local","parent":"instances/existing","port":1,"source":{"kind":"local","path":"x.jar"}});
+        assert_eq!(complete_draft(root, local.clone()).unwrap(), local);
+        let spigot = json!({"name":"s","port":1,"source":{"kind":"official","family":"SPIGOT","minecraft":"26.3"}});
+        assert_eq!(complete_draft(root, spigot).unwrap_err(), "UnsupportedCreationCore");
+        assert_eq!(dispatch(root, "create-confirm", &["only-one".into()], &|_| {}).unwrap().unwrap_err(),
+            "InvalidGuiCreationArguments");
+    }
+
+    #[test]
+    fn a_downloaded_purpur_core_is_registered_by_its_sha256() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let core = root.join("purpur.jar");
+        let mojang = root.join("mojang.jar");
+        fs::write(&core, b"purpur download fixture").unwrap();
+        fs::write(&mojang, b"launcher artifact fixture").unwrap();
+        let mojang_hash = content_revision::file_revision(&mojang).unwrap();
+        let draft = draft(Source::Official {
+            family: "PURPUR".into(), minecraft: "26.3".into(), build: "7".into(),
+            sha256: None, md5: Some(content_revision::file_md5(&core).unwrap()),
+        });
+        let mut inspected = inspect_source(root, &draft, false).unwrap();
+        inspected.core.sha256 = content_revision::file_revision(&core).unwrap();
+        let (stage, publication) = stage(root, &inspected, &draft, "purpur-assets", Some((core, Some((mojang, mojang_hash.clone()))))).unwrap();
+        let profile = publication.config.core_profile.as_ref().unwrap();
+        assert_eq!((profile.family.as_str(), profile.build.as_str()), ("PURPUR", "7"));
+        assert_eq!(profile.sha256, inspected.core.sha256);
+        assert_eq!(publication.hashes["cache/mojang_26.3.jar"], mojang_hash);
+        verified_publication(&stage.path, profile, &publication.hashes).unwrap();
     }
 
     #[test]
@@ -1218,7 +1382,7 @@ mod tests {
         let mojang_hash = content_revision::file_revision(&mojang).unwrap();
         let draft = draft(Source::Official {
             family: "FOLIA".into(), minecraft: "26.3".into(), build: "26".into(),
-            sha256: content_revision::file_revision(&core).unwrap(),
+            sha256: Some(content_revision::file_revision(&core).unwrap()), md5: None,
         });
         let mut inspected = inspect_source(root, &draft, false).unwrap();
         inspected.test_admins.grant = Some(test_admins::tests::stand_in_grant(root, test_admins::Platform::Bukkit));
@@ -1247,7 +1411,7 @@ mod tests {
         let mojang_hash = content_revision::file_revision(&mojang).unwrap();
         let draft = draft(Source::Official {
             family: "FOLIA".into(), minecraft: "26.3".into(), build: "26".into(),
-            sha256: content_revision::file_revision(&core).unwrap(),
+            sha256: Some(content_revision::file_revision(&core).unwrap()), md5: None,
         });
         let mut inspected = inspect_source(root, &draft, false).unwrap();
         let grant = test_admins::tests::with_op(test_admins::tests::stand_in_grant(root, test_admins::Platform::Bukkit));

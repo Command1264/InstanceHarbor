@@ -274,6 +274,7 @@ function refreshCreationBuild(manual = false) {
 function refreshCatalog() {
   void catalog.refreshVersions('PAPER')
   void catalog.refreshVersions('FOLIA')
+  void catalog.refreshVersions('PURPUR')
   if (modal.value === 'create') refreshCreationBuild()
 }
 watch(() => [draft.source, draft.version] as const, ([family, version], [previous]) => {
@@ -1030,7 +1031,7 @@ function creationError(error: unknown) {
     return t('app.create.managementFolderNotAncestor')
   }
   if (/CoreNoStableBuild|CreationNoStableBuild/.test(reason)) {
-    return t('app.create.noStable')
+    return t(draft.source === 'PURPUR' ? 'app.create.noSuccessful' : 'app.create.noStable')
   }
   if (/CoreSourceTimeout|CoreSourceHttpError|CoreSourceTransportError|CoreDownloadUnverified/.test(reason)) {
     return t('app.create.sourceIncomplete')

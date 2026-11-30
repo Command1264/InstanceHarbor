@@ -2606,6 +2606,11 @@ fn dispatch_with_progress(
     }
     if verb == "core-catalog-build" {
         let [family, version] = args else { return Err("InvalidCoreArguments".into()); };
+        if family == "PURPUR" {
+            // Purpur names a build by the MD5 its API publishes (#144).
+            let (build, md5) = core_source::latest_purpur_creation(version)?;
+            return Ok(json!({"family":family,"minecraft":version,"build":build,"md5":md5}));
+        }
         let core = core_source::latest_creation_core(family, version)?;
         return serde_json::to_value(core).map_err(fail);
     }

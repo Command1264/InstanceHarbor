@@ -8,7 +8,7 @@ InstanceHarbor is a Windows desktop app and command-line tool for running Minecr
 
 ## Features
 
-- **Create or bring in servers.** Create a server from an official Paper or Folia build, or from your own JAR. Add a managed folder anywhere on your local drives, and InstanceHarbor finds the servers inside it.
+- **Create or bring in servers.** Create a server from an official Paper, Folia or Purpur build, or from your own JAR. Add a managed folder anywhere on your local drives, and InstanceHarbor finds the servers inside it.
 - **Every common core.** Paper, Folia, Purpur and other Paper forks, Spigot and CraftBukkit, and the Velocity proxy, from Minecraft 1.8.8 to 26.x. The core JAR can have any file name.
 - **Built-in console.** Every server runs in an InstanceHarbor console where you can type commands. Servers keep running when you close the window.
 - **Start, stop and restart.** Control one server or a selection, optionally restart a server automatically after a crash, and see each step in the activity log.

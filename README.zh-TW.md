@@ -8,7 +8,7 @@ InstanceHarbor 是在自己電腦上執行 Minecraft 伺服器的 Windows 桌面
 
 ## 功能
 
-- **建立或帶入伺服器**：用 Paper 或 Folia 的官方版本，或自己的 JAR 建立伺服器。也可以新增本機任何位置的管理資料夾，InstanceHarbor 會找出裡面的伺服器。
+- **建立或帶入伺服器**：用 Paper、Folia 或 Purpur 的官方版本，或自己的 JAR 建立伺服器。也可以新增本機任何位置的管理資料夾，InstanceHarbor 會找出裡面的伺服器。
 - **支援常見核心**：Paper、Folia、Purpur 等 Paper 分支、Spigot 與 CraftBukkit，以及 Velocity 代理，Minecraft 版本從 1.8.8 到 26.x。核心 JAR 不限檔名。
 - **內建後台**：每台伺服器都在 InstanceHarbor 的後台執行，可以直接輸入指令。關閉視窗後，伺服器仍會繼續執行。
 - **啟動、停止與重新啟動**：可以操作單台或多台，可設定當機後自動重新啟動，每個步驟都記錄在操作紀錄。

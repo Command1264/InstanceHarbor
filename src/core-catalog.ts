@@ -1,12 +1,14 @@
 import { reactive } from 'vue'
 import { manage, rawError } from './manager'
 
-export type CatalogFamily = 'PAPER' | 'FOLIA'
+export type CatalogFamily = 'PAPER' | 'FOLIA' | 'PURPUR'
+/** Paper and Folia name a build by its SHA-256; Purpur by the MD5 its API publishes (#144). */
 export type CatalogBuild = {
   family: CatalogFamily
   minecraft: string
   build: string
-  sha256: string
+  sha256?: string
+  md5?: string
 }
 export type CatalogEntry<T> = {
   value?: T
@@ -15,7 +17,8 @@ export type CatalogEntry<T> = {
   failed: boolean
 }
 
-const families = ['PAPER', 'FOLIA'] as const
+const families = ['PAPER', 'FOLIA', 'PURPUR'] as const
+const isFamily = (input: unknown): input is CatalogFamily => families.includes(input as CatalogFamily)
 const storageKey = 'instanceharbor.core-catalog.v1'
 const maximumVersions = 256
 const maximumBuilds = 32
@@ -37,8 +40,16 @@ function validVersion(input: string) {
 function validBuild(input: unknown, family: CatalogFamily, minecraft: string): CatalogBuild {
   const build = input as Partial<CatalogBuild> | null
   if (build?.family !== family || build.minecraft !== minecraft
-    || typeof build.build !== 'string' || !/^[1-9]\d{0,19}$/.test(build.build)
-    || typeof build.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(build.sha256)) {
+    || typeof build.build !== 'string' || !/^[1-9]\d{0,19}$/.test(build.build)) {
+    throw new Error('InvalidCoreCatalogBuild')
+  }
+  if (family === 'PURPUR') {
+    if (build.sha256 !== undefined || typeof build.md5 !== 'string' || !/^[a-f0-9]{32}$/.test(build.md5)) {
+      throw new Error('InvalidCoreCatalogBuild')
+    }
+    return { family, minecraft, build: build.build, md5: build.md5 }
+  }
+  if (build.md5 !== undefined || typeof build.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(build.sha256)) {
     throw new Error('InvalidCoreCatalogBuild')
   }
   return { family, minecraft, build: build.build, sha256: build.sha256 }
@@ -52,7 +63,7 @@ const buildKey = (family: CatalogFamily, minecraft: string) => `${family}/${mine
 
 export function useCoreCatalog() {
   const versions = reactive<Record<CatalogFamily, CatalogEntry<string[]>>>({
-    PAPER: entry(), FOLIA: entry(),
+    PAPER: entry(), FOLIA: entry(), PURPUR: entry(),
   })
   const builds = reactive<Record<string, CatalogEntry<CatalogBuild | null>>>({})
   const order = new Set<string>()
@@ -85,7 +96,7 @@ export function useCoreCatalog() {
       }
       for (const cached of Array.isArray(saved.builds) ? saved.builds.slice(-maximumBuilds) : []) {
         const { family, minecraft, value } = cached ?? {}
-        if ((family !== 'PAPER' && family !== 'FOLIA') || typeof minecraft !== 'string' || !validVersion(minecraft)) continue
+        if (!isFamily(family) || typeof minecraft !== 'string' || !validVersion(minecraft)) continue
         try {
           buildEntry(family, minecraft).value = value === null ? null : validBuild(value, family, minecraft)
           remember(buildKey(family, minecraft))
@@ -97,7 +108,7 @@ export function useCoreCatalog() {
   function save() {
     try {
       const stored = JSON.stringify({
-        versions: { PAPER: versions.PAPER.value, FOLIA: versions.FOLIA.value },
+        versions: { PAPER: versions.PAPER.value, FOLIA: versions.FOLIA.value, PURPUR: versions.PURPUR.value },
         builds: [...order].map(key => {
           const [family, minecraft] = key.split('/')
           return { family, minecraft, value: builds[key].value }

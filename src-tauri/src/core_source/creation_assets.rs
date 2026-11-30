@@ -68,7 +68,8 @@ fn launcher_context(path: &Path, profile: &CoreProfile) -> Result<LauncherContex
         .ok_or("CoreDownloadUnsupportedLayout")?;
     let parsed = match metadata {
         Some(bytes) => modern_context(&bytes, &profile.minecraft),
-        None if profile.family == "PAPER" => {
+        // Older Paperclip builds of Paper and its fork Purpur use the legacy layout.
+        None if matches!(profile.family.as_str(), "PAPER" | "PURPUR") => {
             let legacy = plugin_descriptor::named_metadata(&mut file, b"patch.properties")
                 .ok_or("CoreDownloadUnsupportedLayout")?;
             legacy.and_then(|bytes| legacy_context(&bytes, &profile.minecraft))
@@ -126,43 +127,132 @@ fn verify_mojang_source(
     Ok((url.to_owned(), size))
 }
 
-pub(super) fn prepare(
-    root: &Path,
-    profile: &CoreProfile,
-    progress: &dyn Fn(CreationPhase),
-) -> Result<(PathBuf, Option<(PathBuf, String)>)> {
-    let agent = configured_paper_user_agent()?;
-    let builds = creation_builds(&profile.family, &profile.minecraft, &agent)?;
-    let (url, size) = exact_stable_download(&builds, profile)?;
-    let staging = child_directory(root, "staging")?;
-    let directory = download_directory(root, profile)?;
-    let _lock = command_lock(root, &format!("download-{}.lock", profile.sha256), false)?;
+type Prepared = PreparedCreation;
+
+/// Reuses a published download directory after checking its files again.
+fn reuse(root: &Path, directory: &Path, profile: &CoreProfile, agent: &str) -> Result<Prepared> {
+    let _directory = batch_import::hold_directories(root, directory)?;
     let server = directory.join("server.jar");
     let mojang = directory.join("mojang.jar");
-
-    if directory.exists() {
-        let _directory = batch_import::hold_directories(root, &directory)?;
-        if !verify_cached(&server, &profile.sha256)? {
-            return Err("CoreDownloadCacheInvalid".into());
-        }
-        let context = launcher_context(&server, profile)?;
-        verify_mojang_source(profile, &context, &agent)?;
-        if !verify_cached(&mojang, &context.sha256)? {
-            return Err("CoreDownloadCacheInvalid".into());
-        }
-        return Ok((server, Some((mojang, context.sha256))));
+    if !verify_cached(&server, &profile.sha256)? {
+        return Err("CoreDownloadCacheInvalid".into());
     }
+    let context = launcher_context(&server, profile)?;
+    verify_mojang_source(profile, &context, agent)?;
+    if !verify_cached(&mojang, &context.sha256)? {
+        return Err("CoreDownloadCacheInvalid".into());
+    }
+    Ok((server, Some((mojang, context.sha256))))
+}
 
-    let scratch = staging.join(format!(
+/// Downloads the Mojang JAR named by the verified core in `scratch`, then
+/// publishes `scratch` as the core's download directory.
+fn finish_scratch(
+    root: &Path,
+    scratch: &Path,
+    guard: impl Sized,
+    profile: &CoreProfile,
+    agent: &str,
+    progress: &dyn Fn(CreationPhase),
+) -> Result<Prepared> {
+    let directory = download_directory(root, profile)?;
+    let context = launcher_context(&scratch.join("server.jar"), profile)?;
+    progress(CreationPhase::DownloadingMojang);
+    let (mojang_url, size) = verify_mojang_source(profile, &context, agent)?;
+    let report_mojang = |received, total: Option<u64>| if let Some(total) = total {
+        progress(CreationPhase::MojangBytes { received, total })
+    };
+    let scratch_mojang = scratch.join("mojang.jar");
+    complete_download(
+        download_command(&mojang_url, agent, &scratch_mojang)?,
+        &scratch_mojang,
+        &context.sha256,
+        size.map(|total| (Some(total), &report_mojang as &dyn Fn(u64, Option<u64>))),
+    )?;
+    // Windows cannot rename a directory while its no-delete guard is live.
+    drop(guard);
+    core_maintenance::move_durable(scratch, &directory, false)?;
+    Ok((directory.join("server.jar"), Some((directory.join("mojang.jar"), context.sha256))))
+}
+
+fn new_scratch(root: &Path) -> Result<PathBuf> {
+    let scratch = child_directory(root, "staging")?.join(format!(
         "pending-download-{}-{}",
         std::process::id(),
         clock()
     ));
     fs::create_dir(&scratch).map_err(fail)?;
-    let scratch_server = scratch.join("server.jar");
-    let scratch_mojang = scratch.join("mojang.jar");
+    Ok(scratch)
+}
+
+/// The official MD5 of the Purpur core in a download folder (#144).
+const PURPUR_MD5_FILE: &str = "purpur.md5";
+const MAX_DOWNLOAD_FOLDERS: usize = 256;
+
+/// The SHA-256 of the download folder that holds the Purpur core with this
+/// official MD5. Only the folder's own record names it; the caller still checks
+/// the core's SHA-256 and MD5 before using it.
+fn stored_purpur(root: &Path, md5: &str) -> Result<Option<String>> {
+    let staging = child_directory(root, "staging")?;
+    for (index, entry) in fs::read_dir(staging).map_err(fail)?.enumerate() {
+        if index >= MAX_DOWNLOAD_FOLDERS {
+            break;
+        }
+        let entry = entry.map_err(fail)?;
+        let name = entry.file_name();
+        let Some(hash) = name.to_str().and_then(|name| name.strip_prefix("download-")).filter(|hash| {
+            hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }) else {
+            continue;
+        };
+        if !entry.file_type().map_err(fail)?.is_dir() {
+            continue;
+        }
+        let record = entry.path().join(PURPUR_MD5_FILE);
+        match fs::symlink_metadata(&record) {
+            Ok(metadata) if metadata.is_file() && metadata.len() == 32 => {}
+            _ => continue,
+        }
+        if fs::read(&record).map_err(fail)? == md5.as_bytes() {
+            return Ok(Some(hash.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// Removes a scratch directory this task created, unless it was published.
+fn discard_scratch(scratch: &Path) {
+    for path in [scratch.join("server.jar"), scratch.join("mojang.jar"), scratch.join(PURPUR_MD5_FILE)] {
+        if let Err(error) = fs::remove_file(path) {
+            if error.kind() != io::ErrorKind::NotFound {
+                eprintln!("Creation download cleanup failed: {error}");
+            }
+        }
+    }
+    if let Err(error) = fs::remove_dir(scratch) {
+        if error.kind() != io::ErrorKind::NotFound {
+            eprintln!("Creation download staging cleanup failed: {error}");
+        }
+    }
+}
+
+pub(super) fn prepare(
+    root: &Path,
+    profile: &CoreProfile,
+    progress: &dyn Fn(CreationPhase),
+) -> Result<Prepared> {
+    let agent = configured_paper_user_agent()?;
+    let builds = creation_builds(&profile.family, &profile.minecraft, &agent)?;
+    let (url, size) = exact_stable_download(&builds, profile)?;
+    let directory = download_directory(root, profile)?;
+    let _lock = command_lock(root, &format!("download-{}.lock", profile.sha256), false)?;
+    if directory.exists() {
+        return reuse(root, &directory, profile, &agent);
+    }
+    let scratch = new_scratch(root)?;
     let outcome = (|| {
-        let scratch_directory = batch_import::hold_directories(root, &scratch)?;
+        let guard = batch_import::hold_directories(root, &scratch)?;
+        let scratch_server = scratch.join("server.jar");
         progress(CreationPhase::DownloadingCore);
         let report_core = |received, total: Option<u64>| if let Some(total) = total {
             progress(CreationPhase::CoreBytes { received, total })
@@ -173,34 +263,68 @@ pub(super) fn prepare(
             &profile.sha256,
             size.map(|total| (Some(total), &report_core as &dyn Fn(u64, Option<u64>))),
         )?;
-        let context = launcher_context(&scratch_server, profile)?;
-        progress(CreationPhase::DownloadingMojang);
-        let (mojang_url, size) = verify_mojang_source(profile, &context, &agent)?;
-        let report_mojang = |received, total: Option<u64>| if let Some(total) = total {
-            progress(CreationPhase::MojangBytes { received, total })
-        };
-        complete_download(
-            download_command(&mojang_url, &agent, &scratch_mojang)?,
-            &scratch_mojang,
-            &context.sha256,
-            size.map(|total| (Some(total), &report_mojang as &dyn Fn(u64, Option<u64>))),
-        )?;
-        // Windows cannot rename a directory while its no-delete guard is live.
-        drop(scratch_directory);
-        core_maintenance::move_durable(&scratch, &directory, false)?;
-        Ok((server, Some((mojang, context.sha256))))
+        finish_scratch(root, &scratch, guard, profile, &agent, progress)
     })();
     if outcome.is_err() {
-        for path in [&scratch_server, &scratch_mojang] {
-            if let Err(error) = fs::remove_file(path) {
-                if error.kind() != io::ErrorKind::NotFound {
-                    eprintln!("Creation download cleanup failed: {error}");
-                }
+        discard_scratch(&scratch);
+    }
+    outcome
+}
+
+/// Purpur (#144): the confirmed build must still be a successful official build
+/// with the previewed MD5. The core is downloaded from its official URL and must
+/// match that MD5; its SHA-256 then names the download directory. The folder also
+/// records the MD5, so a later creation of the same build uses it without
+/// downloading again, after checking the core's SHA-256 and MD5.
+pub(super) fn prepare_purpur(
+    root: &Path,
+    profile: &CoreProfile,
+    md5: &str,
+    progress: &dyn Fn(CreationPhase),
+) -> Result<(CoreProfile, Prepared)> {
+    let agent = configured_paper_user_agent()?;
+    let id = profile.build.parse::<u64>().map_err(|_| "CreationPreviewChanged")?;
+    let builds = purpur_creation_builds(&profile.minecraft, &agent)?;
+    if profile.family != "PURPUR" || !builds.iter().any(|build| build.id == id && build.md5 == md5) {
+        return Err("CreationPreviewChanged".into());
+    }
+    if let Some(hash) = stored_purpur(root, md5)? {
+        let profile = CoreProfile { sha256: hash, ..profile.clone() };
+        let _lock = command_lock(root, &format!("download-{}.lock", profile.sha256), false)?;
+        let directory = download_directory(root, &profile)?;
+        // A cache cleanup may have removed the folder since the scan; then it is downloaded again.
+        if directory.exists() {
+            let prepared = reuse(root, &directory, &profile, &agent)?;
+            if content_revision::file_md5(&prepared.0)? != md5 {
+                return Err("CoreDownloadCacheInvalid".into());
             }
+            return Ok((profile, prepared));
         }
-        if let Err(error) = fs::remove_dir(&scratch) {
-            eprintln!("Creation download staging cleanup failed: {error}");
+    }
+    let url = purpur_url(&profile.minecraft, id);
+    let scratch = new_scratch(root)?;
+    let mut published = false;
+    let outcome = (|| {
+        let guard = batch_import::hold_directories(root, &scratch)?;
+        let scratch_server = scratch.join("server.jar");
+        progress(CreationPhase::DownloadingCore);
+        // The API states no size, so the dialog shows an indeterminate bar.
+        complete_download(download_command(&url, &agent, &scratch_server)?, &scratch_server, md5, None)?;
+        let profile = CoreProfile { sha256: content_revision::file_revision(&scratch_server)?, ..profile.clone() };
+        let _lock = command_lock(root, &format!("download-{}.lock", profile.sha256), false)?;
+        let directory = download_directory(root, &profile)?;
+        if directory.exists() {
+            drop(guard);
+            return Ok((profile.clone(), reuse(root, &directory, &profile, &agent)?));
         }
+        // Names the folder by this MD5 too, so the next creation finds it before downloading.
+        fs::write(scratch.join(PURPUR_MD5_FILE), md5).map_err(fail)?;
+        let prepared = finish_scratch(root, &scratch, guard, &profile, &agent, progress)?;
+        published = true;
+        Ok((profile, prepared))
+    })();
+    if !published {
+        discard_scratch(&scratch);
     }
     outcome
 }
@@ -211,6 +335,27 @@ mod tests {
 
     const SHA1: &str = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c";
     const SHA256: &str = "d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64";
+
+    // #144: a Purpur download folder is found again by the official MD5 it records.
+    #[test]
+    fn a_purpur_download_folder_is_found_by_its_recorded_md5() {
+        let raw = std::env::temp_dir().join(format!("ih-purpur-store-{}-{}", std::process::id(), clock()));
+        fs::create_dir_all(raw.join("staging")).unwrap();
+        let root = safe_directory(&raw).unwrap();
+        let staging = root.join("staging");
+        let (md5, other) = ("a".repeat(32), "b".repeat(32));
+        let named = staging.join(format!("download-{SHA256}"));
+        fs::create_dir(&named).unwrap();
+        assert_eq!(stored_purpur(&root, &md5).unwrap(), None);
+        fs::write(named.join(PURPUR_MD5_FILE), &other).unwrap();
+        // A folder name that is not a SHA-256 is never used, whatever it records.
+        let foreign = staging.join("download-not-a-hash");
+        fs::create_dir(&foreign).unwrap();
+        fs::write(foreign.join(PURPUR_MD5_FILE), &md5).unwrap();
+        assert_eq!(stored_purpur(&root, &md5).unwrap(), None);
+        assert_eq!(stored_purpur(&root, &other).unwrap().as_deref(), Some(SHA256));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn embedded_context_uses_only_official_mojang_objects_for_the_exact_version() {

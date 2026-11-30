@@ -500,7 +500,28 @@ fn project_versions(value: Value, project: &str) -> Result<Vec<String>> {
     Ok(versions.into_values().rev().collect())
 }
 
+/// Purpur's release versions, newest first (#144).
+fn purpur_versions(value: Value) -> Result<Vec<String>> {
+    if value["project"] != "purpur" {
+        return Err("CoreCatalogInvalid".into());
+    }
+    let mut versions = BTreeMap::new();
+    for entry in value["versions"].as_array().ok_or("CoreCatalogInvalid")? {
+        let version = entry.as_str().ok_or("CoreCatalogInvalid")?;
+        if let Some(order) = release_version(version) {
+            versions.insert(order, version.to_owned());
+        }
+    }
+    Ok(versions.into_values().rev().collect())
+}
+
 pub(super) fn creation_versions(family: &str) -> Result<Value> {
+    if family == "PURPUR" {
+        let agent = configured_paper_user_agent()?;
+        let _slot = SourceSlot::acquire()?;
+        let versions = purpur_versions(fetch_json(PURPUR_API, &agent)?)?;
+        return Ok(json!({"versions": versions}));
+    }
     let project = creation_project(family)?;
     let agent = configured_paper_user_agent()?;
     let _slot = SourceSlot::acquire()?;
@@ -583,6 +604,29 @@ pub(super) fn latest_creation_core(family: &str, version: &str) -> Result<CorePr
         build: build.id.to_string(),
         sha256: build.sha256.clone().ok_or("CoreCandidateUnverified")?,
     })
+}
+
+/// The successful builds of one Purpur release version, read the same way as
+/// for core updates (#144).
+fn purpur_creation_builds(version: &str, agent: &str) -> Result<Vec<PurpurBuild>> {
+    release_version(version).ok_or("UnsupportedCreationCore")?;
+    let key = SourceKey { family: "PURPUR".into(), version: version.to_owned() };
+    match fetch_group(&key, Ok(agent), &fetch_json).release? {
+        Release::Purpur(builds) => Ok(builds),
+        Release::Paper(_) | Release::Spigot { .. } => Err("UnsupportedCreationCore".into()),
+    }
+}
+
+fn newest_purpur(builds: &[PurpurBuild]) -> Result<(String, String)> {
+    let build = builds.iter().max_by_key(|build| build.id).ok_or("CreationNoStableBuild")?;
+    Ok((build.id.to_string(), build.md5.clone()))
+}
+
+/// The newest successful Purpur build of a version and its official MD5. Purpur
+/// has no release channel, so its newest successful build is offered (#144).
+pub(super) fn latest_purpur_creation(version: &str) -> Result<(String, String)> {
+    let agent = configured_paper_user_agent()?;
+    newest_purpur(&purpur_creation_builds(version, &agent)?)
 }
 
 fn exact_stable_download<'a>(builds: &'a [PaperBuild], profile: &CoreProfile) -> Result<(&'a str, Option<u64>)> {
@@ -1578,12 +1622,23 @@ pub(super) fn publish_downloads(root: &Path, profile: &CoreProfile, mojang_url: 
     outcome
 }
 
+/// A verified core and, when it needs one, its Mojang JAR with the expected SHA-256.
+pub(super) type PreparedCreation = (PathBuf, Option<(PathBuf, String)>);
+
+/// Downloads and verifies a confirmed official core and its Mojang JAR. Returns
+/// the profile with its SHA-256: a Purpur preview names its build by the official
+/// MD5 only, so its SHA-256 is known after the verified download (#144).
 pub(super) fn prepare_creation_download(
     root: &Path,
     profile: &CoreProfile,
+    md5: Option<&str>,
     progress: &dyn Fn(CreationPhase),
-) -> Result<(PathBuf, Option<(PathBuf, String)>)> {
-    creation_assets::prepare(root, profile, progress)
+) -> Result<(CoreProfile, PreparedCreation)> {
+    match (profile.family.as_str(), md5) {
+        ("PURPUR", Some(md5)) => creation_assets::prepare_purpur(root, profile, md5, progress),
+        ("PAPER" | "FOLIA", None) => Ok((profile.clone(), creation_assets::prepare(root, profile, progress)?)),
+        _ => Err("UnsupportedCreationCore".into()),
+    }
 }
 
 #[cfg(test)]
@@ -2001,6 +2056,21 @@ mod tests {
 
     // #41: Purpur builds come from the official v2 API. Only SUCCESS builds
     // count, the local build is found by MD5, and the candidate carries its MD5.
+    #[test]
+    fn purpur_creation_lists_release_versions_and_offers_the_newest_success() {
+        let reply = json!({"project":"purpur","metadata":{"current":"26.3"},
+            "versions":["1.14.1","1.21.10","1.21.9","26.1.2","26.3","1.21.11-rc1"]});
+        assert_eq!(purpur_versions(reply).unwrap(), ["26.3", "26.1.2", "1.21.10", "1.21.9", "1.14.1"]);
+        assert!(purpur_versions(json!({"project":"paper","versions":["26.3"]})).is_err());
+        let builds = purpur_builds(json!({"project":"purpur","version":"26.3","builds":{"latest":"12","all":[
+            {"build":"10","result":"SUCCESS","md5":"A".repeat(32)},
+            {"build":"11","result":"SUCCESS","md5":"b".repeat(32)},
+            {"build":"12","result":"FAILURE","md5":"c".repeat(32)}]}}), "26.3").unwrap();
+        // The API's `latest` may be a failed build; creation offers the newest success.
+        assert_eq!(newest_purpur(&builds).unwrap(), ("11".to_owned(), "b".repeat(32)));
+        assert_eq!(newest_purpur(&[]).unwrap_err(), "CreationNoStableBuild");
+    }
+
     #[test]
     fn purpur_matches_the_local_build_by_md5_and_offers_the_newest_success() {
         let (old, new, failed) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
