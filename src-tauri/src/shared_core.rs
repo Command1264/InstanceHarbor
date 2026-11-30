@@ -335,6 +335,13 @@ fn on_drive(path: &Path) -> Option<String> {
 
 /// Where the names of the stored file `store` are.
 fn holders(root: &Path, store: &Path, registered: &Registered) -> Result<Holders> {
+    holders_with(root, store, registered, link_names)
+}
+
+/// `holders` with the list of names from `list`. When the names cannot be
+/// listed, every other name counts as elsewhere: the count stays right and a
+/// rebuild archive is outside the server list too.
+fn holders_with(root: &Path, store: &Path, registered: &Registered, list: impl Fn(&Path) -> Result<Vec<String>>) -> Result<Holders> {
     let (volume, index, links) = information(&inspect(store)?)?;
     let users = registered.files.get(&(volume, index)).copied().unwrap_or(0);
     let others = links.saturating_sub(1).saturating_sub(users);
@@ -344,7 +351,9 @@ fn holders(root: &Path, store: &Path, registered: &Registered) -> Result<Holders
     // A workspace under a folder mount point has names relative to another
     // volume; they are then all counted as elsewhere.
     let archived = match on_drive(&root.join(ARCHIVES)) {
-        Some(archives) => link_names(store)?.iter().filter(|name| name.to_lowercase().starts_with(&archives)).count() as u32,
+        Some(archives) => list(store).map_or(0, |names| {
+            names.iter().filter(|name| name.to_lowercase().starts_with(&archives)).count() as u32
+        }),
         None => 0,
     }
     .min(others);
@@ -610,5 +619,10 @@ mod tests {
         let unread = Registered { complete: false, ..Registered::of([]) };
         assert!(unused(&root.0, &unread).unwrap().is_empty(), "an unread registration may use it");
         assert_eq!(remove_unused(&root.0, &sha).unwrap_err(), "SharedCoreInUse", "other names keep it");
+        // Some environments cannot list the names of a file (os error 50 under
+        // MSIX file system virtualization). The count stays, and every other
+        // name is then outside the server list.
+        let unlisted = holders_with(&root.0, &store, &registered, |_| Err("FileAccess[list-shared-core-names] (os error 50)".into())).unwrap();
+        assert_eq!(unlisted, Holders { users: 2, archived: 0, elsewhere: 2 });
     }
 }
