@@ -7,6 +7,10 @@ const STAGED_ID: &str = "agent-rebuild-request.json";
 #[derive(Deserialize, Serialize)]
 struct Intent {
     request: String,
+    /// The staged folder under `staging`. 1.3.0 `prepare` staged in
+    /// `staging/<request>` and wrote no name (#144).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<String>,
     original_revision: String,
     original_metadata: String,
     new_metadata: String,
@@ -40,23 +44,26 @@ pub(super) fn assert_idle(root: &Path, name: &str) -> Result<()> {
     agent_profiles::assert_idle(root, name)
 }
 
-pub(super) fn preflight(root: &Path, name: &str, spec: &prepare::Request) -> Result<Instance> {
+/// Checks that `name` is a stopped Agent test server at `target` that may be
+/// rebuilt on `port`, and returns its registration.
+pub(super) fn preflight(root: &Path, name: &str, target: &Path, port: u16) -> Result<Instance> {
     if !present(&record_path(root, name))? {
         return Err("AgentRebuildRequiresPreparedInstance".into());
     }
     let previous = instance(root, name)?;
-    let target = spec.target(root);
     if previous.removed
         || !previous.core_local_create
         || registered_velocity(&previous).is_some()
-        || previous.port != spec.port
+        || previous.port != port
         || instance_path(root, name)? != target
     {
         return Err("AgentRebuildIdentityChanged".into());
     }
-    let metadata = target.join("prepare.json");
-    no_redirect(&metadata)?;
-    if !spec.matches_agent(name, &read(&metadata)?) {
+    let metadata = target.join(test_preparation::RECORD);
+    if !present(&metadata)? {
+        return Err("AgentRebuildRequiresPreparedInstance".into());
+    }
+    if !test_preparation::matches_agent(name, &read(&metadata)?) {
         return Err("AgentRebuildIdentityChanged".into());
     }
     if deferred_settings::has_pending(root, name)?
@@ -65,23 +72,30 @@ pub(super) fn preflight(root: &Path, name: &str, spec: &prepare::Request) -> Res
         return Err("AgentRebuildPendingSettings".into());
     }
     core_maintenance::require_stopped(root, name)?;
-    scan_policy::verify_import_idle(&target)?;
+    scan_policy::verify_import_idle(target)?;
     Ok(previous)
 }
 
+/// Journals the rebuild of the server at `target` from the folder `staged`
+/// under `staging`. From here on `finish` resumes it after an interruption.
 pub(super) fn stage(
     root: &Path,
-    spec: &prepare::Request,
+    target: &Path,
     request: &str,
     staged: &Path,
     next: Instance,
 ) -> Result<()> {
+    let stage = staged.file_name().and_then(|name| name.to_str()).ok_or("AgentRebuildGenerationUnconfirmed")?;
+    if root.join("staging").join(stage) != staged {
+        return Err("AgentRebuildGenerationUnconfirmed".into());
+    }
     core_maintenance::write_durable(&staged.join(STAGED_ID), &request, false)?;
     let intent = Intent {
         request: request.into(),
+        stage: Some(stage.to_owned()),
         original_revision: registration_revision(root, &next.name)?,
         original_metadata: content_revision::file_revision(
-            &spec.target(root).join("prepare.json"),
+            &target.join("prepare.json"),
         )?,
         new_metadata: content_revision::file_revision(&staged.join("prepare.json"))?,
         next,
@@ -120,7 +134,8 @@ pub(super) fn finish(
     root: &Path,
     name: &str,
     request: &str,
-    spec: &prepare::Request,
+    target: &Path,
+    port: u16,
     mut receipt: Receipt,
 ) -> Result<Value> {
     let record = journal(root, name);
@@ -129,28 +144,27 @@ pub(super) fn finish(
     if intent.request != request {
         return Err("AgentRebuildPending".into());
     }
-    let target = spec.target(root);
-    if spec.human()
-        || !spec.replace
+    let stage_name = intent.stage.as_deref().unwrap_or(request);
+    if !token(stage_name)
         || intent.next.name != name
-        || intent.next.port != spec.port
-        || intent.next.directory.as_deref() != Some(path_format::display(&target).as_str())
-        || !scan_policy::admitted_path(root, name, &target)?
+        || intent.next.port != port
+        || intent.next.directory.as_deref() != Some(path_format::display(target).as_str())
+        || !scan_policy::admitted_path(root, name, target)?
     {
         return Err("AgentRebuildIdentityChanged".into());
     }
-    let _parent = spec.hold_parent(root)?;
-    let _lease = claim_runtime_directory(&target)?;
+    let _parent = batch_import::hold_directories(root, target.parent().ok_or("AgentRebuildIdentityChanged")?)?;
+    let _lease = claim_runtime_directory(target)?;
     let current = instance(root, name)?;
     if current.removed
-        || current.port != spec.port
+        || current.port != port
         || current.directory != intent.next.directory
         || status(root, &current)?["state"] != "Stopped"
     {
         return Err("AgentRebuildIdentityChanged".into());
     }
-    port_unassigned(root, spec.port, name)?;
-    port_free(spec.port)?;
+    port_unassigned(root, port, name)?;
+    port_free(port)?;
     let revision = registration_revision(root, name)?;
     let registry_committed = json!(current) == json!(intent.next);
     if revision != intent.original_revision && !registry_committed {
@@ -160,9 +174,9 @@ pub(super) fn finish(
     let archive = directory(&archives, request)?;
     let original = archive.join("instance");
     let prior_registration = archive.join("registration.json");
-    let staged = root.join("staging").join(request);
+    let staged = root.join("staging").join(stage_name);
     let moved = present(&original)?;
-    let target_exists = present(&target)?;
+    let target_exists = present(target)?;
     if !moved {
         if !target_exists
             || revision != intent.original_revision
@@ -173,13 +187,13 @@ pub(super) fn finish(
             return Err("AgentRebuildOriginalUnconfirmed".into());
         }
         verify_generation(&staged, request, &intent)?;
-        preflight(root, name, spec)?;
+        preflight(root, name, target, port)?;
         if !present(&prior_registration)? {
             core_maintenance::write_durable(&prior_registration, &current, false)?;
         } else if json!(read::<Instance>(&prior_registration)?) != json!(current) {
             return Err("AgentRebuildOriginalUnconfirmed".into());
         }
-        core_maintenance::move_durable(&target, &original, false)?;
+        core_maintenance::move_durable(target, &original, false)?;
     } else {
         if !present(&prior_registration)?
             || content_revision::file_revision(&original.join("prepare.json"))?
@@ -190,7 +204,7 @@ pub(super) fn finish(
     }
 
     if moved && target_exists {
-        verify_generation(&target, request, &intent)?;
+        verify_generation(target, request, &intent)?;
         if present(&staged)? {
             return Err("AgentRebuildGenerationUnconfirmed".into());
         }
@@ -198,9 +212,9 @@ pub(super) fn finish(
         // If publishing fails, try to return the original tree to its original
         // path. The intent remains durable for a retry in either case.
         verify_generation(&staged, request, &intent)?;
-        if let Err(error) = core_maintenance::move_durable(&staged, &target, false) {
-            if !present(&target)? {
-                core_maintenance::move_durable(&original, &target, false)
+        if let Err(error) = core_maintenance::move_durable(&staged, target, false) {
+            if !present(target)? {
+                core_maintenance::move_durable(&original, target, false)
                     .map_err(|rollback| format!("AgentRebuildPending:{error}:{rollback}"))?;
             }
             return Err(format!("AgentRebuildPending:{error}"));
@@ -223,7 +237,8 @@ pub(super) fn finish(
         core_maintenance::write_durable(&record_path(root, name), &intent.next, true)?;
     }
     let replayed = receipt.complete;
-    let mut output = json!({"workId":request,"replayed":false,"state":"Stopped","archive":path_format::display(&archive)});
+    let mut output = json!({"workId":request,"replayed":false,"state":"Stopped","instance":name,
+        "path":path_format::display(target),"archive":path_format::display(&archive)});
     receipt.complete = true;
     receipt.output = Some(output.clone());
     core_maintenance::write_durable(
@@ -241,7 +256,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resumes_after_old_directory_was_archived_and_refuses_unexpected_target() {
+    fn resumes_a_1_3_prepare_rebuild_after_the_old_directory_was_archived() {
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = socket.local_addr().unwrap().port();
         drop(socket);
@@ -262,10 +277,8 @@ mod tests {
             "permissionJar":"luckperms.jar", "replace":true
         })
         .to_string();
-        let spec = prepare::Request::parse(&raw).unwrap();
-        let target = spec.target(&root);
-        let _guard = spec.hold_parent(&root).unwrap();
-        fs::create_dir(&target).unwrap();
+        let target = root.join("instances").join("Agent").join("Lobby").join("rebuild");
+        fs::create_dir_all(&target).unwrap();
         let name = "rebuild";
         let request = "replace-one";
         let mut profile = CoreProfile { unverified: false, java: None,
@@ -278,7 +291,7 @@ mod tests {
             core_file: None,
             name: name.into(),
             java: PathBuf::from("java.exe"),
-            port: spec.port,
+            port,
             removed: false,
             directory: Some(path_format::display(&target)),
             jvm: None,
@@ -312,7 +325,11 @@ mod tests {
         let staged = root.join("staging").join(request);
         fs::create_dir(&staged).unwrap();
         write_fixture(&staged, b"replacement");
-        stage(&root, &spec, request, &staged, next).unwrap();
+        stage(&root, &target, request, &staged, next).unwrap();
+        // 1.3.0 `prepare` journaled no staged folder name.
+        let mut legacy: Value = read(&journal(&root, "rebuild")).unwrap();
+        legacy.as_object_mut().unwrap().remove("stage");
+        save(&journal(&root, "rebuild"), &legacy).unwrap();
         let work = root.join("jobs/replace-one.json");
         save(
             &work,
@@ -332,19 +349,14 @@ mod tests {
         assert_eq!(assert_idle(&root, name).unwrap_err(), "AgentRebuildPending");
         fs::create_dir(&target).unwrap();
         fs::write(target.join("unexpected"), b"leave it alone").unwrap();
-        assert!(finish(&root, name, request, &spec, read(&work).unwrap()).is_err());
+        assert!(finish(&root, name, request, &target, port, read(&work).unwrap()).is_err());
         assert_eq!(
             fs::read(target.join("unexpected")).unwrap(),
             b"leave it alone"
         );
         core_maintenance::move_durable(&target, &root.join("unrelated-sample"), false).unwrap();
-        let argv = [
-            root.to_string_lossy().into_owned(),
-            "prepare".into(),
-            name.into(),
-            request.into(),
-            raw,
-        ];
+        // `prepare` is gone; its interrupted rebuild resumes by request ID (#144).
+        let argv = [root.to_string_lossy().into_owned(), "create-recover".into(), request.into()];
         let completed = dispatch(&argv).unwrap();
         assert_eq!(completed["state"], "Stopped");
         assert_eq!(dispatch(&argv).unwrap()["replayed"], true);

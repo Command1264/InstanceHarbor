@@ -1,8 +1,8 @@
-﻿[CmdletBinding()]
+﻿#Requires -Version 7.3
+[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Evidence,
     [Parameter(Mandatory)][string]$BinaryDirectory,
-    [Parameter(Mandatory)][string]$Java,
     [Parameter(Mandatory)][string]$Paper205,
     [Parameter(Mandatory)][string]$Paper222,
     [Parameter(Mandatory)][string]$Mojang,
@@ -56,6 +56,16 @@ function Wait-Proof([scriptblock]$sample,[int]$seconds){
     }while([DateTime]::UtcNow -lt $until)
     throw 'Timed out waiting for isolated proof.'
 }
+# `create` reads a local core with the Mojang JAR beside it (#144).
+function New-Server([string]$name,[string]$request,[int]$port,[string]$core){
+    $folder=Join-Path $Evidence "inputs/$name"
+    $null=[IO.Directory]::CreateDirectory($folder)
+    Copy-Item -LiteralPath $core -Destination (Join-Path $folder 'server.jar')
+    Copy-Item -LiteralPath $Mojang -Destination (Join-Path $folder 'mojang.jar')
+    $draft=@{name=$name;port=$port;source=@{kind='local';path=(Join-Path $folder 'server.jar')}} | ConvertTo-Json -Compress
+    $preview=Ih @('create-preview',$draft)
+    Ih @('create-confirm',$request,($preview.confirmation | ConvertTo-Json -Depth 10 -Compress))
+}
 function Set-Prefetch([bool]$enabled){
     $prefs=Ih @('preferences')
     $prefs.corePrefetch=$enabled
@@ -94,10 +104,10 @@ try{
             $ports+=$listener.LocalEndpoint.Port
         }
     } finally {foreach($listener in $leases){$listener.Stop()}}
-    $policy=(Get-FileHash -LiteralPath (Join-Path $root 'scan-policy.json')).Hash
     for($i=0;$i -lt $names.Length;$i++){
-        Ih @('create',$names[$i],"new-$i",$Java,"$($ports[$i])",$inputs[$i],$Mojang) | Out-Null
+        New-Server $names[$i] "new-$i" $ports[$i] $inputs[$i] | Out-Null
     }
+    $policy=(Get-FileHash -LiteralPath (Join-Path $root 'scan-policy.json')).Hash
     @{workspace=$root;ports=$ports;instanceNames=$names;sourceSha256=$hashes;binary=$cli} |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Evidence 'fixture.json')
     if($PrepareOnly){return}

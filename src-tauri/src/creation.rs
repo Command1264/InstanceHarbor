@@ -31,6 +31,37 @@ struct Draft {
     /// Absent: add the parent folder when no management folder covers the target yet.
     #[serde(default, skip_serializing_if = "ManagementChoice::is_parent")]
     management_folder: ManagementChoice,
+    // Optional test preparation (#144, formerly `prepare`). Absent fields keep
+    // the draft, and so the preview revision, of a plain creation unchanged.
+    /// A pinned LuckPerms JAR to install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permission_jar: Option<String>,
+    /// A project plugin, installed as `plugins/project-plugin.jar`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plugin_jar: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plugin_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    world_type: Option<test_preparation::WorldType>,
+    /// An Agent profile: `create-preview` fills the source, permission JAR and
+    /// a free loopback port from `profile-assets/<profile>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
+    /// Rebuild the stopped Agent test server of this name in place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    replace: bool,
+}
+
+impl Draft {
+    fn preparation(&self) -> test_preparation::Request<'_> {
+        test_preparation::Request {
+            permission_jar: self.permission_jar.as_deref(),
+            plugin_jar: self.plugin_jar.as_deref(),
+            plugin_sha256: self.plugin_sha256.as_deref(),
+            world_type: self.world_type,
+            profile: self.profile.as_deref(),
+        }
+    }
 }
 
 /// The management folder a creation adds when no management folder covers the target yet.
@@ -103,6 +134,9 @@ struct Inspection {
     revision: String,
     test_admins: TestAdmins,
     management: Management,
+    preparation: Option<test_preparation::Assets>,
+    /// The registration a `replace` draft rebuilds.
+    previous: Option<Instance>,
 }
 
 /// What the confirmation shows about management folders. Options stay empty
@@ -126,7 +160,7 @@ struct TestAdmins {
 
 /// The default grants outside `instances/Agent`, unless no enabled method
 /// works on this core. An explicit choice is used as given.
-fn test_administrator_choice(root: &Path, target: &Path, core: &CoreProfile, explicit: Option<bool>) -> Result<TestAdmins> {
+fn test_administrator_choice(root: &Path, target: &Path, core: &CoreProfile, explicit: Option<bool>, luckperms_staged: bool) -> Result<TestAdmins> {
     let (requested, skipped) = match explicit {
         Some(requested) => (requested, None),
         None if test_admins::agent_path(root, target) => (false, None),
@@ -135,7 +169,7 @@ fn test_administrator_choice(root: &Path, target: &Path, core: &CoreProfile, exp
             None => (true, None),
         },
     };
-    let (configured, grant) = test_admins::plan(root, core, requested)?;
+    let (configured, grant) = test_admins::plan(root, core, requested, luckperms_staged)?;
     Ok(TestAdmins { requested, configured, skipped, grant })
 }
 
@@ -171,7 +205,7 @@ fn entry_present(path: &Path) -> Result<bool> {
 }
 
 fn matching_jar(candidate: &Path, expected: &str) -> bool {
-    let Ok(local) = prepare::local_jar(&path_format::display(candidate)) else { return false };
+    let Ok(local) = test_preparation::local_jar(&path_format::display(candidate)) else { return false };
     content_revision::file_revision(&local).is_ok_and(|hash| hash == expected)
 }
 
@@ -217,7 +251,7 @@ fn local_mojang(root: &Path, core: &Path, profile: &CoreProfile) -> Result<Optio
 fn read_source(root: &Path, source: &Source, verify_latest: bool) -> Result<(CoreProfile, Assets)> {
     match source {
         Source::Local { path } => {
-            let core = prepare::local_jar(path).map_err(|_| "InvalidLocalCreationCore")?;
+            let core = test_preparation::local_jar(path).map_err(|_| "InvalidLocalCreationCore")?;
             let profile = verified_core_profile(&core)?.ok_or("UnverifiedCreationCore")?;
             if profile.family == "VELOCITY" {
                 return Err("UnsupportedCreationCore".into());
@@ -318,12 +352,20 @@ fn inspect_source(root: &Path, draft: &Draft, verify_latest: bool) -> Result<Ins
         return Err("InvalidGuiCreationArguments".into());
     }
     assert_idle(root, &draft.name)?;
+    agent_rebuild::assert_idle(root, &draft.name)?;
     let parent = scan_policy::managed_path(root, &draft.parent)?;
     let _parents = batch_import::hold_directories(root, &parent)?;
     let target = parent.join(&draft.name);
-    if entry_present(&record_path(root, &draft.name))? || entry_present(&target)? {
+    let previous = if draft.replace {
+        if !test_admins::agent_path(root, &target) {
+            return Err("AgentRebuildRequiresAgentFolder".into());
+        }
+        Some(agent_rebuild::preflight(root, &draft.name, &target, draft.port)?)
+    } else if entry_present(&record_path(root, &draft.name))? || entry_present(&target)? {
         return Err("InstanceExists".into());
-    }
+    } else {
+        None
+    };
     registration_path_available(root, &draft.name, &target)?;
     let (policy, original_revision) = scan_policy::load(root)?;
     if policy.excludes_path(root, &target)? {
@@ -365,7 +407,9 @@ fn inspect_source(root: &Path, draft: &Draft, verify_latest: bool) -> Result<Ins
     port_unassigned(root, draft.port, &draft.name)?;
     port_free(draft.port)?;
     let (core, assets) = read_source(root, &draft.source, verify_latest)?;
-    let test_admins = test_administrator_choice(root, &target, &core, draft.test_administrators)?;
+    let preparation = test_preparation::verify(&draft.preparation(), &core)?;
+    let staged_luckperms = preparation.as_ref().is_some_and(test_preparation::Assets::permission_staged);
+    let test_admins = test_administrator_choice(root, &target, &core, draft.test_administrators, staged_luckperms)?;
     let scope = Scope { original_revision, added_revision };
     let mut identity = json!({
         "draft":draft,"target":path_format::display(&target),"core":core,"scope":scope,
@@ -374,8 +418,15 @@ fn inspect_source(root: &Path, draft: &Draft, verify_latest: bool) -> Result<Ins
     if let Some(grant) = &test_admins.grant {
         identity["testAdministrators"] = grant.summary();
     }
+    if let Some(preparation) = &preparation {
+        identity["preparation"] = preparation.summary();
+    }
+    if previous.is_some() {
+        // A rebuild previewed against one registration must not replace a later one.
+        identity["replaces"] = json!(registration_revision(root, &draft.name)?);
+    }
     let revision = content_revision::revision(&serde_json::to_vec(&identity).map_err(fail)?)?;
-    Ok(Inspection { parent, target, core, assets, scope, revision, test_admins, management })
+    Ok(Inspection { parent, target, core, assets, scope, revision, test_admins, management, preparation, previous })
 }
 
 fn report(inspection: &Inspection) -> Value {
@@ -393,6 +444,8 @@ fn report(inspection: &Inspection) -> Value {
             "skipped":inspection.test_admins.skipped,
             "grant":inspection.test_admins.grant.as_ref().map(test_admins::Grant::summary),
         },
+        "preparation":inspection.preparation.as_ref().map(test_preparation::Assets::summary),
+        "replace":inspection.previous.is_some(),
     })
 }
 
@@ -479,15 +532,28 @@ fn stage(root: &Path, inspection: &Inspection, draft: &Draft, work: &str, prepar
         core_maintenance::copy_verified(&source, &directory.join(name), &expected)?;
     }
     fs::write(stage.path.join("eula.txt"), "eula=true\n").map_err(fail)?;
+    // A prepared Agent test server starts from the built-in defaults, as with
+    // `prepare`, so the workspace's initialization settings cannot change a test.
+    let agent_test = inspection.preparation.is_some() && test_admins::agent_path(root, &inspection.target);
     if matches!(inspection.assets, Assets::Official)
         && !policy_settings::has_creation_defaults(profile)
     {
         policy_settings::write_basic_creation_settings(&stage.path, draft.port)?;
     } else {
-        policy_settings::write_creation_settings(root, &stage.path, draft.port, profile)?;
+        policy_settings::write_creation_settings_for(root, &stage.path, draft.port, profile, !agent_test)?;
+    }
+    if let Some(preparation) = &inspection.preparation {
+        test_preparation::stage(&stage.path, profile, preparation)?;
     }
     if let Some(grant) = &inspection.test_admins.grant {
         test_admins::install(&stage.path, grant)?;
+    }
+    if let Some(preparation) = &inspection.preparation {
+        let record = test_preparation::Record {
+            root, target: &inspection.target, name: &draft.name, work, port: draft.port, core: profile,
+            administrators: inspection.test_admins.grant.as_ref().map(|_| inspection.test_admins.configured),
+        };
+        test_preparation::write_record(&stage.path, &record, preparation)?;
     }
     let hashes = stage_hashes(&stage.path, profile)?;
     let config = Instance {
@@ -714,6 +780,9 @@ fn confirm(root: &Path, work: &str, raw: &str, progress: &dyn Fn(CreationPhase))
         if receipt.arguments != arguments {
             return Err("RequestConflict".into());
         }
+        if draft.replace {
+            return replay_rebuild(root, work, &draft, receipt);
+        }
         if receipt.complete {
             let mut result = receipt.output.ok_or("CreationRecoveryUnconfirmed")?;
             result["replayed"] = json!(true);
@@ -747,6 +816,13 @@ fn confirm(root: &Path, work: &str, raw: &str, progress: &dyn Fn(CreationPhase))
     };
     progress(CreationPhase::Creating);
     let (mut staged, publication) = stage(root, &inspection, &draft, work, prepared)?;
+    // A rebuild keeps the previous registration's settings and takes the new core.
+    let next = inspection.previous.take().map(|previous| Instance {
+        java: publication.config.java.clone(),
+        core_profile: publication.config.core_profile.clone(),
+        core_file: None,
+        ..previous
+    });
     let receipt = Receipt {
         arguments,
         complete: false,
@@ -755,7 +831,59 @@ fn confirm(root: &Path, work: &str, raw: &str, progress: &dyn Fn(CreationPhase))
     };
     reserve_receipt(root, &receipt_path, &receipt)?;
     staged.journaled = true;
+    if let Some(next) = next {
+        agent_rebuild::stage(root, &inspection.target, work, &staged.path, next)?;
+        return agent_rebuild::finish(root, &draft.name, work, &inspection.target, draft.port, receipt);
+    }
     finish(root, work, &receipt_path, receipt, &draft, false)
+}
+
+/// Replays or resumes a `replace` request. A receipt without a rebuild journal
+/// was interrupted before the rebuild was journaled: its staging stays for
+/// review and the original server is untouched (`ResultUnconfirmed`).
+fn replay_rebuild(root: &Path, work: &str, draft: &Draft, receipt: Receipt) -> Result<Value> {
+    let target = scan_policy::managed_path(root, &draft.parent)?.join(&draft.name);
+    if agent_rebuild::pending(root, &draft.name)? {
+        return agent_rebuild::finish(root, &draft.name, work, &target, draft.port, receipt);
+    }
+    if !receipt.complete {
+        return Err("ResultUnconfirmed".into());
+    }
+    let mut result = receipt.output.ok_or("ResultUnconfirmed")?;
+    result["replayed"] = json!(true);
+    Ok(result)
+}
+
+/// Resumes or replays a request of the removed `prepare` command (#144). Its
+/// rebuilds and profile creations kept journals that name the request.
+fn recover_prepare(root: &Path, name: &str, work: &str, raw: &str, receipt: Receipt) -> Result<Value> {
+    let request: Value = serde_json::from_str(raw).map_err(|_| "CreationRecoveryUnconfirmed")?;
+    let part = |key: &str| {
+        request[key].as_str()
+            .filter(|text| !text.is_empty() && !text.starts_with('.') && !text.ends_with('.')
+                && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)))
+            .ok_or_else(|| "CreationRecoveryUnconfirmed".to_owned())
+    };
+    let audience = match request["audience"].as_str() {
+        Some(audience @ ("Agent" | "Human")) => audience,
+        _ => return Err("CreationRecoveryUnconfirmed".into()),
+    };
+    let target = root.join("instances").join(audience).join(part("project")?).join(part("instance")?);
+    let path = root.join("jobs").join(format!("{work}.json"));
+    if request["replace"] == true && agent_rebuild::pending(root, name)? {
+        let port = request["port"].as_u64().and_then(|port| u16::try_from(port).ok())
+            .ok_or("CreationRecoveryUnconfirmed")?;
+        return agent_rebuild::finish(root, name, work, &target, port, receipt);
+    }
+    if request["profile"].is_string() {
+        return agent_profiles::replay(root, name, work, &target, &path, receipt);
+    }
+    if !receipt.complete {
+        return Err("ResultUnconfirmed".into());
+    }
+    let mut result = receipt.output.unwrap_or_else(|| json!({"workId":work}));
+    result["replayed"] = json!(true);
+    Ok(result)
 }
 
 fn recover(root: &Path, work: &str) -> Result<Value> {
@@ -768,13 +896,22 @@ fn recover(root: &Path, work: &str) -> Result<Value> {
     }
     no_redirect(&receipt)?;
     let receipt: Receipt = read(&receipt)?;
-    let [action, _name, id, raw] = receipt.arguments.as_slice() else {
+    let [action, name, id, raw] = receipt.arguments.as_slice() else {
         return Err("CreationRecoveryUnconfirmed".into());
     };
-    if action != "gui-create-confirm" || id != work {
+    if id != work {
         return Err("CreationRecoveryUnconfirmed".into());
     }
-    confirm(root, work, raw, &|_| {})
+    match action.as_str() {
+        "gui-create-confirm" => confirm(root, work, raw, &|_| {}),
+        "prepare" if instance_name(name) => {
+            let (name, raw) = (name.clone(), raw.clone());
+            let _ports = command_lock(root, "port-registration.lock", false)?;
+            let _instance = instance_writer_lock(root, &name)?;
+            recover_prepare(root, &name, work, &raw, receipt)
+        }
+        _ => Err("CreationRecoveryUnconfirmed".into()),
+    }
 }
 
 /// Fills what `create-preview` lets a request leave out (#144): `parent` (the
@@ -784,6 +921,9 @@ fn complete_draft(root: &Path, mut value: Value) -> Result<Value> {
     let object = value.as_object_mut().ok_or("InvalidGuiCreationArguments")?;
     if !object.contains_key("parent") {
         object.insert("parent".into(), json!(creation_defaults::parent(root)?));
+    }
+    if let Some(id) = object.get("profile").and_then(Value::as_str).map(str::to_owned) {
+        complete_profile(root, object, &id)?;
     }
     let Some(source) = object.get_mut("source").and_then(Value::as_object_mut) else { return Ok(value) };
     let missing = ["build", "sha256", "md5"].iter().all(|key| !source.contains_key(*key));
@@ -807,6 +947,31 @@ fn complete_draft(root: &Path, mut value: Value) -> Result<Value> {
         _ => return Err("UnsupportedCreationCore".into()),
     }
     Ok(value)
+}
+
+/// An Agent profile fills what its fixed files and a free port provide (#144):
+/// the local core, the LuckPerms JAR and, when `port` is absent or 0, a free
+/// loopback port (the registered port when rebuilding). Given fields stay.
+fn complete_profile(root: &Path, object: &mut serde_json::Map<String, Value>, id: &str) -> Result<()> {
+    let assets = agent_profiles::assets(root, id)?;
+    let file = |name: &str| json!(path_format::display(&assets.join(name)));
+    if !object.contains_key("source") {
+        object.insert("source".into(), json!({"kind":"local","path":file("server.jar")}));
+    }
+    if !object.contains_key("permissionJar") {
+        object.insert("permissionJar".into(), file("luckperms.jar"));
+    }
+    if object.get("port").and_then(Value::as_u64).unwrap_or(0) == 0 {
+        let name = object.get("name").and_then(Value::as_str).filter(|name| instance_name(name))
+            .ok_or("InvalidCreationName")?;
+        let port = if object.get("replace") == Some(&json!(true)) {
+            instance(root, name)?.port
+        } else {
+            agent_profiles::free_port(root, name)?
+        };
+        object.insert("port".into(), json!(port));
+    }
+    Ok(())
 }
 
 /// `create-preview` (#144): the GUI's preview for scripts and agents. The reply
@@ -834,9 +999,10 @@ pub(super) fn dispatch(
         ("create-preview", [raw]) => cli_preview(root, raw),
         // The CLI confirms through the GUI's job, so both resume and replay the same request (#144).
         ("gui-create-confirm" | "create-confirm", [work, raw]) => confirm(root, work, raw, progress),
-        ("gui-create-recover", [work]) => recover(root, work),
+        // `create-recover` also resumes a request of the removed `prepare` (#144).
+        ("gui-create-recover" | "create-recover", [work]) => recover(root, work),
         ("gui-create-preview" | "gui-create-rescope" | "gui-create-confirm" | "gui-create-recover"
-            | "create-preview" | "create-confirm", _) => {
+            | "create-preview" | "create-confirm" | "create-recover", _) => {
             Err("InvalidGuiCreationArguments".into())
         }
         _ => return None,
@@ -880,6 +1046,12 @@ mod tests {
             source,
             test_administrators: None,
             management_folder: ManagementChoice::Parent,
+            permission_jar: None,
+            plugin_jar: None,
+            plugin_sha256: None,
+            world_type: None,
+            profile: None,
+            replace: false,
         }
     }
 
@@ -1026,6 +1198,8 @@ mod tests {
             revision: "fixture".into(),
             test_admins: TestAdmins { requested: true, configured: 0, skipped: None, grant: None },
             management: Management::default(),
+            preparation: None,
+            previous: None,
         };
         let work = "register-neighbors";
         let raw = json!({"draft":draft,"revision":inspection.revision}).to_string();
@@ -1069,6 +1243,8 @@ mod tests {
             revision: "fixture".into(),
             test_admins: TestAdmins { requested: true, configured: 0, skipped: None, grant: None },
             management: Management::default(),
+            preparation: None,
+            previous: None,
         };
         let work = "no-folder";
         let raw = json!({"draft":draft,"revision":inspection.revision}).to_string();
@@ -1111,6 +1287,8 @@ mod tests {
             revision: "fixture".into(),
             test_admins: TestAdmins { requested: true, configured: 0, skipped: None, grant: None },
             management: Management::default(),
+            preparation: None,
+            previous: None,
         };
         let (mut staged, publication) = stage(root, &inspection, draft, work, None).unwrap();
         let receipt = Receipt {
@@ -1360,13 +1538,13 @@ mod tests {
             minecraft: "3.4.0".into(), build: "1".into(), sha256: "fixture".into(),
         };
         test_admins::tests::save_fake(root, json!({"luckperms":false,"op":true}));
-        let defaulted = test_administrator_choice(root, &target, &velocity, None).unwrap();
+        let defaulted = test_administrator_choice(root, &target, &velocity, None, false).unwrap();
         assert_eq!((defaulted.requested, defaulted.configured, defaulted.skipped), (false, 2, Some("ProxyHasNoOp")));
         assert!(defaulted.grant.is_none());
-        let declined = test_administrator_choice(root, &target, &velocity, Some(false)).unwrap();
+        let declined = test_administrator_choice(root, &target, &velocity, Some(false), false).unwrap();
         assert_eq!((declined.requested, declined.skipped), (false, None));
         assert_eq!(
-            test_administrator_choice(root, &target, &velocity, Some(true)).err().unwrap(),
+            test_administrator_choice(root, &target, &velocity, Some(true), false).err().unwrap(),
             "UnsupportedTestPermissionPlatform"
         );
     }
@@ -1447,6 +1625,8 @@ mod tests {
             revision: "fixture".into(),
             test_admins: TestAdmins { requested: true, configured: 0, skipped: None, grant: None },
             management: Management::default(),
+            preparation: None,
+            previous: None,
         };
         let work = "resume-creation";
         let raw = json!({"draft":draft,"revision":inspection.revision}).to_string();
@@ -1482,5 +1662,128 @@ mod tests {
         assert_eq!(recover(root, work).unwrap(), result);
         assert_eq!(fs::read_dir(root.join("registry")).unwrap().count(), 1);
         assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+    }
+
+    /// Publishes one official Folia build of `draft` the way `confirm` does after
+    /// its download, without the network.
+    fn publish_official(root: &Path, draft: &Draft, work: &str, core: &Path, mojang: &Path) -> Result<Value> {
+        let mut inspection = inspect_source(root, draft, false)?;
+        let raw = json!({"draft":draft,"revision":inspection.revision}).to_string();
+        let files = (core.to_path_buf(), Some((mojang.to_path_buf(), content_revision::file_revision(mojang)?)));
+        let (mut staged, publication) = stage(root, &inspection, draft, work, Some(files))?;
+        let next = inspection.previous.take().map(|previous| Instance {
+            core_profile: publication.config.core_profile.clone(), java: PathBuf::new(), core_file: None, ..previous
+        });
+        let receipt = Receipt {
+            arguments: vec!["gui-create-confirm".into(), draft.name.clone(), work.into(), raw],
+            complete: false, output: Some(serde_json::to_value(publication).map_err(fail)?), created_at: None,
+        };
+        let path = root.join("jobs").join(format!("{work}.json"));
+        reserve_receipt(root, &path, &receipt)?;
+        staged.journaled = true;
+        if let Some(next) = next {
+            agent_rebuild::stage(root, &inspection.target, work, &staged.path, next)?;
+            return agent_rebuild::finish(root, &draft.name, work, &inspection.target, draft.port, receipt);
+        }
+        finish(root, work, &path, receipt, draft, false)
+    }
+
+    fn folia(core: &Path) -> Source {
+        Source::Official {
+            family: "FOLIA".into(), minecraft: "26.3".into(), build: "26".into(),
+            sha256: Some(content_revision::file_revision(core).unwrap()), md5: None,
+        }
+    }
+
+    #[test]
+    fn a_plain_draft_serializes_without_test_preparation_fields() {
+        let value = serde_json::to_value(draft(Source::Local { path: "C:\\core.jar".into() })).unwrap();
+        let keys = value.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys, ["name", "parent", "port", "source"]);
+    }
+
+    #[test]
+    fn a_prepared_agent_creation_installs_its_plugin_world_and_record_and_replace_rebuilds_it() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        fs::create_dir_all(root.join("instances").join("Agent").join("Lobby")).unwrap();
+        let (core, mojang, plugin) = (root.join("first.jar"), root.join("mojang.jar"), root.join("project.jar"));
+        fs::write(&core, b"first official build").unwrap();
+        fs::write(&mojang, b"launcher artifact fixture").unwrap();
+        fs::write(&plugin, b"project plugin fixture").unwrap();
+        let mut agent = draft(folia(&core));
+        agent.name = "folia-agent".into();
+        agent.parent = "instances/Agent/Lobby".into();
+        agent.plugin_jar = Some(path_format::display(&plugin));
+        agent.plugin_sha256 = Some("0".repeat(64));
+        assert_eq!(inspect_source(root, &agent, false).err().unwrap(), "CreationPluginDigestMismatch");
+        agent.plugin_sha256 = Some(content_revision::file_revision(&plugin).unwrap());
+        agent.world_type = Some(test_preparation::WorldType::Flat);
+        let plain = Draft { plugin_jar: None, plugin_sha256: None, world_type: None, ..draft(folia(&core)) };
+        let plain = Draft { name: agent.name.clone(), parent: agent.parent.clone(), port: agent.port, ..plain };
+        assert_ne!(inspect_source(root, &agent, false).unwrap().revision, inspect_source(root, &plain, false).unwrap().revision);
+        let replace = Draft { replace: true, ..serde_json::from_value(serde_json::to_value(&agent).unwrap()).unwrap() };
+        assert_eq!(inspect_source(root, &replace, false).err().unwrap(), "AgentRebuildRequiresPreparedInstance");
+
+        let created = publish_official(root, &agent, "create-agent", &core, &mojang).unwrap();
+        let target = root.join("instances").join("Agent").join("Lobby").join("folia-agent");
+        assert_eq!(created["path"], path_format::display(&target));
+        assert_eq!(fs::read(target.join("plugins").join("project-plugin.jar")).unwrap(), b"project plugin fixture");
+        assert!(fs::read_to_string(target.join("server.properties")).unwrap().contains("level-type=minecraft:flat"));
+        let record: Value = read(&target.join("prepare.json")).unwrap();
+        assert!(test_preparation::matches_agent("folia-agent", &record));
+        assert_eq!((&record["project"], &record["requestId"], &record["worldType"]), (&json!("Lobby"), &json!("create-agent"), &json!("Flat")));
+        assert_eq!(inspect_source(root, &agent, false).err().unwrap(), "InstanceExists");
+        fs::write(target.join("world-marker"), b"old world").unwrap();
+
+        // Rebuild with a newer build on the registered port.
+        let (newer, newer_mojang) = (root.join("second.jar"), root.join("mojang-copy.jar"));
+        fs::write(&newer, b"second official build").unwrap();
+        fs::copy(&mojang, &newer_mojang).unwrap();
+        let rebuild = Draft { source: folia(&newer), ..replace };
+        let wrong_port = Draft { port: rebuild.port.wrapping_add(1).max(1), ..serde_json::from_value(serde_json::to_value(&rebuild).unwrap()).unwrap() };
+        assert_eq!(inspect_source(root, &wrong_port, false).err().unwrap(), "AgentRebuildIdentityChanged");
+        let rebuilt = publish_official(root, &rebuild, "rebuild-agent", &newer, &newer_mojang).unwrap();
+        assert_eq!((&rebuilt["state"], &rebuilt["replayed"]), (&json!("Stopped"), &json!(false)));
+        let archive = root.join("agent-rebuild-archives").join("rebuild-agent");
+        assert_eq!(fs::read(archive.join("instance").join("world-marker")).unwrap(), b"old world");
+        assert!(!target.join("world-marker").exists());
+        assert_eq!(content_revision::file_revision(&target.join("server.jar")).unwrap(), content_revision::file_revision(&newer).unwrap());
+        let registered = instance(root, "folia-agent").unwrap();
+        assert_eq!(registered.core_profile.unwrap().sha256, content_revision::file_revision(&newer).unwrap());
+        agent_rebuild::assert_idle(root, "folia-agent").unwrap();
+
+        // The same request replays; a different confirmation under its ID is refused.
+        let receipt: Receipt = read(&root.join("jobs").join("rebuild-agent.json")).unwrap();
+        let raw = receipt.arguments[3].clone();
+        let replayed = confirm(root, "rebuild-agent", &raw, &|_| {}).unwrap();
+        assert_eq!((&replayed["replayed"], &replayed["archive"]), (&json!(true), &rebuilt["archive"]));
+        assert_eq!(confirm(root, "rebuild-agent", &raw.replace("folia-agent", "folia-agent2"), &|_| {}).unwrap_err(), "RequestConflict");
+    }
+
+    #[test]
+    fn a_profile_fills_its_files_and_a_free_port_but_keeps_given_fields() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        assert!(complete_draft(root, json!({"name":"a","profile":"unknown"})).unwrap_err().contains("UnknownAgentProfile"));
+        assert!(complete_draft(root, json!({"name":"a","profile":"paper-26.3"})).unwrap_err().contains("AgentProfileAssetsUnavailable"));
+        let assets = root.join("profile-assets").join("paper-26.3");
+        fs::create_dir_all(&assets).unwrap();
+        let filled = complete_draft(root, json!({"name":"a","parent":"instances","profile":"paper-26.3"})).unwrap();
+        assert_eq!(filled["source"], json!({"kind":"local","path":path_format::display(&assets.join("server.jar"))}));
+        assert_eq!(filled["permissionJar"], json!(path_format::display(&assets.join("luckperms.jar"))));
+        assert!(filled["port"].as_u64().unwrap() > 0);
+        let given = complete_draft(root, json!({"name":"a","parent":"instances","profile":"paper-26.3","port":25599,"permissionJar":"x"})).unwrap();
+        assert_eq!((&given["port"], &given["permissionJar"]), (&json!(25599), &json!("x")));
+    }
+
+    #[test]
+    fn the_removed_prepare_and_positional_create_report_their_removal() {
+        let fixture = Fixture::new();
+        let root = fixture.0.to_string_lossy().into_owned();
+        for verb in ["prepare", "create"] {
+            let error = super::super::dispatch(&[root.clone(), verb.into(), "a".into(), "b".into(), "{}".into()]).unwrap_err();
+            assert!(error.starts_with("CommandRemoved"), "{verb}: {error}");
+        }
     }
 }

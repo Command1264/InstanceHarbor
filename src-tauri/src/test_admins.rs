@@ -180,10 +180,6 @@ impl Settings {
         !self.administrators.is_empty() && (self.luckperms || self.op)
     }
 
-    pub(super) fn count(&self) -> usize {
-        self.administrators.len()
-    }
-
     fn permission_entries(&self) -> Vec<Value> {
         match &self.permissions {
             None => vec![json!({"permission":"*","value":true})],
@@ -458,7 +454,8 @@ fn fetch(root: &Path) -> Result<Value> {
 /// The verified LuckPerms plugin a grant installs.
 struct LuckPermsPlan {
     platform: Platform,
-    source: PathBuf,
+    /// `None` when the creation's `permissionJar` already staged the JAR (#144).
+    source: Option<PathBuf>,
     pin: Pin,
 }
 
@@ -494,8 +491,9 @@ pub(super) fn agent_path(root: &Path, target: &Path) -> bool {
 /// Returns the number of administrators that would be granted and, when
 /// requested and configured, the grant. LuckPerms artifacts are only required
 /// while the LuckPerms toggle is on; a missing or mismatched cache stops
-/// creation then. A proxy has no `ops.json`, so OP alone cannot apply there.
-pub(super) fn plan(root: &Path, profile: &CoreProfile, requested: bool) -> Result<(usize, Option<Grant>)> {
+/// creation then, unless `luckperms_staged` says the creation installs its own
+/// verified JAR. A proxy has no `ops.json`, so OP alone cannot apply there.
+pub(super) fn plan(root: &Path, profile: &CoreProfile, requested: bool, luckperms_staged: bool) -> Result<(usize, Option<Grant>)> {
     let (settings, revision, _) = load(root)?;
     let configured = if settings.enabled() { settings.administrators.len() } else { 0 };
     if !requested || !settings.enabled() {
@@ -505,7 +503,8 @@ pub(super) fn plan(root: &Path, profile: &CoreProfile, requested: bool) -> Resul
         let platform = Platform::for_core(profile)?;
         let pin = pin(platform)?;
         let source = match cache_state(root, &pin)? {
-            CacheState::Ready(path) => path,
+            _ if luckperms_staged => None,
+            CacheState::Ready(path) => Some(path),
             CacheState::Missing => return Err("TestPermissionArtifactMissing".into()),
             CacheState::Mismatch => return Err("TestPermissionArtifactMismatch".into()),
         };
@@ -549,23 +548,13 @@ pub(super) fn install(directory: &Path, grant: &Grant) -> Result<()> {
             Err(error) => return Err(file_error("create", &plugins, error)),
         }
         let plugins = child_directory(directory, "plugins")?;
-        core_maintenance::copy_verified(&plan.source, &plugins.join(&plan.pin.file_name), &plan.pin.sha256)?;
+        if let Some(source) = &plan.source {
+            core_maintenance::copy_verified(source, &plugins.join(&plan.pin.file_name), &plan.pin.sha256)?;
+        }
         seed(directory, plan.platform, &grant.settings)?;
     }
     if grant.op {
         seed_ops(directory, &grant.settings)?;
-    }
-    Ok(())
-}
-
-/// Seeds what the settings ask for into a staged Bukkit instance whose
-/// LuckPerms JAR is already in place (the `prepare` path).
-pub(super) fn seed_prepared(directory: &Path, settings: &Settings) -> Result<()> {
-    if settings.luckperms {
-        seed(directory, Platform::Bukkit, settings)?;
-    }
-    if settings.op {
-        seed_ops(directory, settings)?;
     }
     Ok(())
 }
@@ -714,7 +703,7 @@ pub(super) mod tests {
         let mut pin = pin(platform).unwrap();
         pin.sha256 = content_revision::file_revision(&source).unwrap();
         let (settings, revision, _) = load(root).unwrap();
-        Grant { luckperms: Some(LuckPermsPlan { platform, source, pin }), op: false, settings, revision }
+        Grant { luckperms: Some(LuckPermsPlan { platform, source: Some(source), pin }), op: false, settings, revision }
     }
 
     /// The same grant with OP switched on as well.
@@ -866,13 +855,13 @@ pub(super) mod tests {
         let workspace = Workspace::new();
         let root = &workspace.0;
         let paper = profile("PAPER", "26.3");
-        assert!(plan(root, &paper, true).unwrap().1.is_none(), "no identities configured");
+        assert!(plan(root, &paper, true, false).unwrap().1.is_none(), "no identities configured");
         save_fake_administrators(root, "");
-        assert_eq!(plan(root, &paper, false).unwrap().0, 2);
-        assert!(plan(root, &paper, false).unwrap().1.is_none(), "not requested");
-        assert_eq!(plan(root, &paper, true).err().unwrap(), "TestPermissionArtifactMissing");
+        assert_eq!(plan(root, &paper, false, false).unwrap().0, 2);
+        assert!(plan(root, &paper, false, false).unwrap().1.is_none(), "not requested");
+        assert_eq!(plan(root, &paper, true, false).err().unwrap(), "TestPermissionArtifactMissing");
         cache_stand_in(root, Platform::Bukkit);
-        assert_eq!(plan(root, &paper, true).err().unwrap(), "TestPermissionArtifactMismatch");
+        assert_eq!(plan(root, &paper, true, false).err().unwrap(), "TestPermissionArtifactMismatch");
         assert_eq!(artifacts(root).unwrap()[0]["state"], "Mismatch");
     }
 
@@ -905,19 +894,19 @@ pub(super) mod tests {
         let root = &workspace.0;
         let paper = profile("PAPER", "26.3");
         save_fake(root, json!({"luckperms":false,"op":true}));
-        let (count, grant) = plan(root, &paper, true).unwrap();
+        let (count, grant) = plan(root, &paper, true, false).unwrap();
         let grant = grant.expect("OP alone is a grant without any LuckPerms file");
         assert_eq!(count, 2);
         assert!(grant.luckperms.is_none() && grant.op);
         let summary = grant.summary();
         assert_eq!((&summary["luckperms"], &summary["op"], &summary["fileName"]), (&json!(false), &json!(true), &Value::Null));
-        assert!(plan(root, &profile("FORGE", "1.20.1"), true).unwrap().1.unwrap().op);
-        assert_eq!(plan(root, &profile("VELOCITY", "3.4.0"), true).err().unwrap(), "UnsupportedTestPermissionPlatform");
+        assert!(plan(root, &profile("FORGE", "1.20.1"), true, false).unwrap().1.unwrap().op);
+        assert_eq!(plan(root, &profile("VELOCITY", "3.4.0"), true, false).err().unwrap(), "UnsupportedTestPermissionPlatform");
         save_fake(root, json!({"luckperms":false,"op":false}));
-        assert_eq!(plan(root, &paper, true).unwrap().0, 0);
-        assert!(plan(root, &paper, true).unwrap().1.is_none());
+        assert_eq!(plan(root, &paper, true, false).unwrap().0, 0);
+        assert!(plan(root, &paper, true, false).unwrap().1.is_none());
         save_fake(root, json!({"luckperms":true,"op":true}));
-        assert_eq!(plan(root, &paper, true).err().unwrap(), "TestPermissionArtifactMissing");
+        assert_eq!(plan(root, &paper, true, false).err().unwrap(), "TestPermissionArtifactMissing");
     }
 
     #[test]
@@ -1011,17 +1000,21 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn prepared_seeding_follows_the_toggles() {
+    fn a_grant_beside_a_staged_luckperms_jar_seeds_data_without_copying_and_follows_the_toggles() {
         let workspace = Workspace::new();
-        let make = |name: &str, luckperms, op| {
+        let make = |name: &str, luckperms: bool, op| {
             let directory = workspace.0.join("instances").join(name);
             fs::create_dir_all(directory.join("plugins")).unwrap();
             let settings = Settings { luckperms, op, ..settings(vec![admin("Fake_Admin", FAKE_UUID)], "") };
-            seed_prepared(&directory, &settings).unwrap();
+            let plan = luckperms.then(|| LuckPermsPlan { platform: Platform::Bukkit, source: None, pin: pin(Platform::Bukkit).unwrap() });
+            install(&directory, &Grant { luckperms: plan, op, settings, revision: String::new() }).unwrap();
             directory
         };
         let lp_only = make("lp", true, false);
         assert!(lp_only.join("plugins").join("LuckPerms").exists() && !lp_only.join("ops.json").exists());
+        let jars = fs::read_dir(lp_only.join("plugins")).unwrap()
+            .filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "jar")).count();
+        assert_eq!(jars, 0, "the creation stages its own LuckPerms JAR");
         let op_only = make("op", false, true);
         assert!(!op_only.join("plugins").join("LuckPerms").exists() && op_only.join("ops.json").exists());
         let both = make("both", true, true);
