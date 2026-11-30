@@ -24,6 +24,10 @@
 !define APP_EXIT_VERSION "1.1.0"
 ; Exit code of a silent update that stopped because servers may still be running.
 !define EXIT_SERVERS_RUNNING 5
+; Internal exit code of the copy with administrator rights: it finished, and the user chose
+; to start InstanceHarbor on the finish page. The first copy, which runs without
+; administrator rights, starts it and exits with 0 instead (#148).
+!define EXIT_START_APP 6
 ; The architecture of the installed files (#66): x64 or arm64. pack-windows-setup.ps1
 ; passes the one that the package manifest records.
 !ifndef ARCH
@@ -61,6 +65,9 @@ VIAddVersionKey "LegalCopyright" "InstanceHarbor contributors"
 
 ; Cancel on any page, the wait page included, changes nothing and exits with 4.
 !define MUI_CUSTOMFUNCTION_ABORT CancelCode
+; The questions before the first page run here, not in .onInit: only from here on do the
+; messages use the language chosen in .onInit (#149).
+!define MUI_CUSTOMFUNCTION_GUIINIT GuiInit
 !define MUI_PAGE_CUSTOMFUNCTION_PRE WelcomePre
 !insertmacro MUI_PAGE_WELCOME
 ; A new installation chooses its scope and folder; an update keeps the registered ones.
@@ -72,6 +79,19 @@ Page custom ScopePage ScopeLeave
 !insertmacro MUI_PAGE_DIRECTORY
 Page custom WaitPage WaitLeave
 !insertmacro MUI_PAGE_INSTFILES
+; Shown after every installation, update, repair or downgrade that completed; never with /S
+; (#148). "Start InstanceHarbor" is checked by default.
+; Set by FinishPre; declared before the page that uses them.
+Var FinishTitle
+Var FinishText
+!define MUI_PAGE_CUSTOMFUNCTION_PRE FinishPre
+!define MUI_FINISHPAGE_TITLE "$FinishTitle"
+!define MUI_FINISHPAGE_TEXT "$FinishText"
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "$(FinishRun)"
+!define MUI_FINISHPAGE_RUN_FUNCTION StartInstalled
+!define MUI_FINISHPAGE_NOREBOOTSUPPORT
+!insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 ; The first language is the default for a Windows display language Setup does not include.
@@ -104,6 +124,10 @@ Var ScopeCurrent
 Var ScopeAll
 ; The architecture of the registered installation, as shown: x64 or ARM64.
 Var InstalledArch
+; What this Setup does: "install", "update", "repair" or "downgrade".
+Var Mode
+; "1" once the section has installed every file and the registration.
+Var Completed
 
 ; The binaries link the Visual C++ runtime statically; only WebView2 comes from the system.
 LangString NeedX64 ${LANG_ENGLISH} "This Setup installs the Windows x64 version of InstanceHarbor, which this computer cannot run. It needs a 64-bit x64 computer, or Windows 11 on an ARM64 computer. On an ARM64 computer, use the windows-arm64 Setup."
@@ -149,6 +173,15 @@ LangString InstalledTwice ${LANG_ENGLISH} "InstanceHarbor is registered both for
 LangString ScopeUsage ${LANG_ENGLISH} "Use only one of /AllUsers and /CurrentUser."
 LangString ElevationDenied ${LANG_ENGLISH} "An installation for all users needs administrator approval, which was not given. Nothing was changed."
 LangString ElevationFailed ${LANG_ENGLISH} "Setup could not start with administrator rights. Nothing was changed."
+LangString FinishInstalledTitle ${LANG_ENGLISH} "InstanceHarbor is installed"
+LangString FinishInstalled ${LANG_ENGLISH} "InstanceHarbor ${VERSION} has been installed in:$\r$\n$INSTDIR$\r$\n$\r$\nClick Finish to close Setup."
+LangString FinishUpdatedTitle ${LANG_ENGLISH} "InstanceHarbor is updated"
+LangString FinishUpdated ${LANG_ENGLISH} "InstanceHarbor has been updated from $Installed to ${VERSION}. Your workspace was kept.$\r$\n$\r$\nClick Finish to close Setup."
+LangString FinishRepairedTitle ${LANG_ENGLISH} "InstanceHarbor is repaired"
+LangString FinishRepaired ${LANG_ENGLISH} "The program files of InstanceHarbor ${VERSION} have been reinstalled. Your workspace was kept.$\r$\n$\r$\nClick Finish to close Setup."
+LangString FinishDowngradedTitle ${LANG_ENGLISH} "The older InstanceHarbor is installed"
+LangString FinishDowngraded ${LANG_ENGLISH} "InstanceHarbor $Installed has been replaced with ${VERSION}. Your workspace was kept.$\r$\n$\r$\nClick Finish to close Setup."
+LangString FinishRun ${LANG_ENGLISH} "Start InstanceHarbor"
 LangString NeedX64 ${LANG_TRADCHINESE} "這個 Setup 安裝的是 Windows x64 版 InstanceHarbor，這台電腦無法執行。需要 64 位元的 x64 電腦，或安裝 Windows 11 的 ARM64 電腦。ARM64 電腦請改用 windows-arm64 的 Setup。"
 LangString NeedArm64 ${LANG_TRADCHINESE} "這個 Setup 安裝的是 Windows ARM64 版 InstanceHarbor，只能在 ARM64 電腦上執行。這台電腦請改用 windows-x64 的 Setup。"
 LangString EmulatedAsk ${LANG_TRADCHINESE} "這台電腦使用 ARM64 處理器，但這個 Setup 安裝的是 Windows x64 版 InstanceHarbor。Windows 會以模擬方式執行 x64 程式，因此：$\r$\n$\r$\n・InstanceHarbor 與伺服器後台可能變慢、較耗電。$\r$\n・部分 Windows 底層元件（例如程式載入的 DLL）在模擬下可能無法使用。$\r$\n$\r$\nwindows-arm64 的 Setup 可以原生執行。仍要安裝 x64 版嗎？"
@@ -192,6 +225,15 @@ LangString InstalledTwice ${LANG_TRADCHINESE} "InstanceHarbor 同時登記為目
 LangString ScopeUsage ${LANG_TRADCHINESE} "/AllUsers 與 /CurrentUser 只能擇一使用。"
 LangString ElevationDenied ${LANG_TRADCHINESE} "為所有使用者安裝需要系統管理員確認，但沒有取得確認。沒有做任何變更。"
 LangString ElevationFailed ${LANG_TRADCHINESE} "Setup 無法以系統管理員權限啟動。沒有做任何變更。"
+LangString FinishInstalledTitle ${LANG_TRADCHINESE} "InstanceHarbor 安裝完成"
+LangString FinishInstalled ${LANG_TRADCHINESE} "InstanceHarbor ${VERSION} 已安裝到：$\r$\n$INSTDIR$\r$\n$\r$\n按「完成」關閉 Setup。"
+LangString FinishUpdatedTitle ${LANG_TRADCHINESE} "InstanceHarbor 更新完成"
+LangString FinishUpdated ${LANG_TRADCHINESE} "InstanceHarbor 已從 $Installed 更新為 ${VERSION}，工作區資料已保留。$\r$\n$\r$\n按「完成」關閉 Setup。"
+LangString FinishRepairedTitle ${LANG_TRADCHINESE} "InstanceHarbor 修復完成"
+LangString FinishRepaired ${LANG_TRADCHINESE} "已重新安裝 InstanceHarbor ${VERSION} 的程式檔案，工作區資料已保留。$\r$\n$\r$\n按「完成」關閉 Setup。"
+LangString FinishDowngradedTitle ${LANG_TRADCHINESE} "已安裝舊版 InstanceHarbor"
+LangString FinishDowngraded ${LANG_TRADCHINESE} "InstanceHarbor $Installed 已換成舊版 ${VERSION}，工作區資料已保留。$\r$\n$\r$\n按「完成」關閉 Setup。"
+LangString FinishRun ${LANG_TRADCHINESE} "啟動 InstanceHarbor"
 
 ; Starts this program again with administrator rights (UAC) and the arguments in $R9,
 ; and waits for it. $R0: its exit code, "denied" when the user (or the policy) refused
@@ -237,6 +279,7 @@ Function ElevateAndQuit
   Call RunElevated
   StrCmp $R0 "denied" denied
   StrCmp $R0 "failed" failed
+  Call StartAfterElevated
   SetErrorLevel $R0
   Quit
 denied:
@@ -247,6 +290,72 @@ failed:
   MessageBox MB_ICONSTOP "$(ElevationFailed)" /SD IDOK
   SetErrorLevel 2
   Quit
+FunctionEnd
+
+; In the first copy, after the copy with administrator rights ended with exit code $R0. When
+; that copy asked to start InstanceHarbor, this copy starts the registered installation for
+; all users with its own rights, the signed-in user's, and sets $R0 to 0 (#148).
+Function StartAfterElevated
+  StrCmp $R0 ${EXIT_START_APP} 0 done
+  StrCpy $R0 0
+  ReadRegStr $1 HKLM "${UNINSTALL_KEY}" "InstallLocation"
+  StrCmp $1 "" done
+  IfFileExists "$1\InstanceHarbor.exe" 0 done
+  SetOutPath "$1"
+  Exec '"$1\InstanceHarbor.exe" --stable-default'
+  SetOutPath "$TEMP"
+done:
+FunctionEnd
+
+; The finish page's "Start InstanceHarbor" (#148). It never starts InstanceHarbor with
+; administrator rights.
+Function StartInstalled
+  ; The copy with administrator rights asks the first copy, which runs without them.
+  StrCmp $Elevated "1" 0 +3
+  SetErrorLevel ${EXIT_START_APP}
+  Return
+  Call IsAdmin
+  StrCmp $0 0 0 explorer
+  Exec '"$INSTDIR\InstanceHarbor.exe" --stable-default'
+  Return
+explorer:
+  ; Setup itself was started with administrator rights: Explorer opens the Start menu
+  ; shortcut as the signed-in user, like the wait page's "Open InstanceHarbor".
+  Exec '"$WINDIR\explorer.exe" "${SHORTCUT}"'
+FunctionEnd
+
+; Shows the finish page only after a completed installation, with the texts of what it did.
+Function FinishPre
+  StrCmp $Completed "1" +2
+  Abort
+  StrCmp $Mode "update" update
+  StrCmp $Mode "repair" repair
+  StrCmp $Mode "downgrade" downgrade
+  StrCpy $FinishTitle "$(FinishInstalledTitle)"
+  StrCpy $FinishText "$(FinishInstalled)"
+  Return
+update:
+  StrCpy $FinishTitle "$(FinishUpdatedTitle)"
+  StrCpy $FinishText "$(FinishUpdated)"
+  Return
+repair:
+  StrCpy $FinishTitle "$(FinishRepairedTitle)"
+  StrCpy $FinishText "$(FinishRepaired)"
+  Return
+downgrade:
+  StrCpy $FinishTitle "$(FinishDowngradedTitle)"
+  StrCpy $FinishText "$(FinishDowngraded)"
+FunctionEnd
+
+; Asks for the language of every page and message (#149), each time, without remembering
+; it. The language that the display-language rule chose is selected first.
+Function ChooseLanguage
+  LangDLL::LangDialog "Installer Language / 安裝程式語言" "Please select a language.$\r$\n請選擇語言。" A "English" ${LANG_ENGLISH} "繁體中文" ${LANG_TRADCHINESE} ""
+  Pop $0
+  StrCmp $0 "cancel" 0 +3
+  SetErrorLevel 4
+  Abort
+  StrCpy $LANGUAGE $0
 FunctionEnd
 
 Function RequireWebView2
@@ -536,7 +645,7 @@ Function ScopeLeave
     Call IsAdmin
     ${If} $0 = 0
       ; The elevated copy continues at the folder page; this copy ends with its exit code.
-      StrCpy $R9 "/AllUsers /Elevated /Continue"
+      StrCpy $R9 "/AllUsers /Elevated /Continue /Lang=$LANGUAGE"
       ${If} $FolderGiven == "1"
         StrCpy $R9 "$R9 /D=$INSTDIR"
       ${EndIf}
@@ -554,6 +663,7 @@ Function ScopeLeave
         Call ScopeShield
         Abort
       ${EndIf}
+      Call StartAfterElevated
       SetErrorLevel $R0
       Quit
     ${EndIf}
@@ -590,9 +700,9 @@ Function CancelCode
   SetErrorLevel 4
 FunctionEnd
 
-Function .onInit
-  ; Same rule as InstanceHarbor's WebView2 prompt: Traditional Chinese for a
-  ; zh-TW, zh-HK or zh-MO display language, English for every other one.
+; Same rule as InstanceHarbor's WebView2 prompt: Traditional Chinese for a zh-TW, zh-HK or
+; zh-MO display language, English for every other one.
+!macro DisplayLanguage
   StrCpy $LANGUAGE ${LANG_ENGLISH}
   System::Call 'kernel32::GetUserDefaultUILanguage() i.r0'
   ${If} $0 = 0x0404
@@ -600,6 +710,41 @@ Function .onInit
   ${OrIf} $0 = 0x1404
     StrCpy $LANGUAGE ${LANG_TRADCHINESE}
   ${EndIf}
+!macroend
+
+; Only the language is decided here. NSIS uses $LANGUAGE for the messages only after
+; .onInit returns, so an interactive Setup asks its questions in GuiInit. A silent one shows
+; no message and decides everything here.
+Function .onInit
+  !insertmacro DisplayLanguage
+  ${GetParameters} $R9
+  ClearErrors
+  ${GetOptions} $R9 "/Elevated" $0
+  ${If} ${Errors}
+    ; Every run asks, also an update, repair or downgrade (#149); /S keeps the rule above.
+    IfSilent +2
+    Call ChooseLanguage
+  ${Else}
+    ; The copy with administrator rights uses the language chosen in the first copy.
+    ClearErrors
+    ${GetOptions} $R9 "/Lang=" $0
+    ${IfNot} ${Errors}
+      ${If} $0 == ${LANG_ENGLISH}
+      ${OrIf} $0 == ${LANG_TRADCHINESE}
+        StrCpy $LANGUAGE $0
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  IfSilent 0 +2
+  Call Prepare
+FunctionEnd
+
+Function GuiInit
+  Call Prepare
+FunctionEnd
+
+; Checks the computer, the arguments and the registered installation, and asks what to do.
+Function Prepare
   ; Which computers run the installed files (#66); x64 files on an ARM64 computer ask below.
   ${GetNativeMachineArchitecture} $R6
   ${WinVerGetBuild} $R7
@@ -711,9 +856,9 @@ Function .onInit
   ${If} $Scope == "all"
     Call IsAdmin
     ${If} $0 = 0
-      StrCpy $R9 "/Elevated"
+      StrCpy $R9 "/Elevated /Lang=$LANGUAGE"
       IfSilent 0 +2
-      StrCpy $R9 "/S /Elevated"
+      StrCpy $R9 "/S $R9"
       Call ElevateAndQuit
     ${EndIf}
     SetShellVarContext all
@@ -744,12 +889,15 @@ Function .onInit
   Call CompareVersions
   StrCmp $R0 "1" update
   StrCmp $R0 "2" downgrade
+  StrCpy $Mode "repair"
   MessageBox MB_YESNO|MB_ICONQUESTION "$(RepairAsk)" /SD IDYES IDYES proceed
   Goto cancel
 update:
+  StrCpy $Mode "update"
   MessageBox MB_YESNO|MB_ICONQUESTION "$(UpdateAsk)" /SD IDYES IDYES proceed
   Goto cancel
 downgrade:
+  StrCpy $Mode "downgrade"
   MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(DowngradeAsk)" /SD IDNO IDYES proceed
 cancel:
   SetErrorLevel 4
@@ -757,6 +905,7 @@ cancel:
 proceed:
   Return
 fresh:
+  StrCpy $Mode "install"
   ; Never overwrite an earlier installation that is not registered.
   IfFileExists "${ROOT}\${LEASE}" unverified
   IfFileExists "${ROOT}\InstanceHarbor.exe" unverified
@@ -770,7 +919,7 @@ fresh:
   StrCpy $Scope "all"
   Call IsAdmin
   ${If} $0 = 0
-    StrCpy $R9 "/AllUsers /Elevated"
+    StrCpy $R9 "/AllUsers /Elevated /Lang=$LANGUAGE"
     IfSilent 0 +2
     StrCpy $R9 "/S $R9"
     ; /D= must be the last argument, without quotes.
@@ -871,6 +1020,7 @@ files:
   WriteRegDWORD SHCTX "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD SHCTX "${UNINSTALL_KEY}" "NoRepair" 1
   IfErrors failed
+  StrCpy $Completed "1"
   Goto done
 failed:
   ; Never delete an existing installation; running Setup again repairs it.
@@ -899,6 +1049,8 @@ done:
 SectionEnd
 
 Function un.onInit
+  ; The uninstaller does not ask for a language; it follows the display-language rule (#149).
+  !insertmacro DisplayLanguage
   SetShellVarContext current
   SetRegView 64
   ; Remove only the registered installation that this uninstaller belongs to.
