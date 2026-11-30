@@ -972,7 +972,7 @@ Setup 每次執行都先檢查 WebView2 Runtime（登錄的版本號與該版本
 缺少時提示後結束，不會留下沒有視窗的背景程序。
 這個提示不需 GUI 啟動即可決定語言：先唯讀讀取將使用的工作區 `preferences.json` 的語言設定；
 設為「跟隨系統」或讀不到時，看 Windows 顯示語言，繁體中文（台灣、香港、澳門）顯示繁中，其他一律英文。
-Setup 的對話框用同一條系統語言規則。
+Setup 用同一條規則決定語言選擇的預設值（見下面的「語言選擇與完成頁」）。
 已安裝時，Setup 比較版本：較舊時詢問是否更新，相同時詢問是否修復（重新安裝程式檔案），
 較新時預設拒絕並詢問是否確定退回舊版。工作區資料一律保留；InstanceHarbor 仍在執行時，Setup 不替換檔案。
 使用者取消時退出碼為 4。
@@ -1013,7 +1013,8 @@ Windows WebView2 與伺服器所需的 Java 由電腦提供。
   需要所有使用者範圍時，Setup 以 `runas` 重新啟動自己並等待那份 Setup 結束，再以它的退出碼結束。
   使用者拒絕 UAC 時不做任何變更，退出碼為 4；無法提升權限時退出碼為 2。範圍頁在沒有系統管理員權限時，
   「下一步」按鈕顯示 UAC 盾牌圖示；提升權限的那份 Setup 從資料夾頁繼續。
-  以系統管理員權限執行的 Setup 不會用系統管理員權限開啟 InstanceHarbor：等待頁的「開啟 InstanceHarbor」改由 Explorer 開啟「開始」捷徑。
+  以系統管理員權限執行的 Setup 不會用系統管理員權限開啟 InstanceHarbor：等待頁的「開啟 InstanceHarbor」改由 Explorer 開啟「開始」捷徑；
+  完成頁的「啟動 InstanceHarbor」見「語言選擇與完成頁」。
 - 資料夾必須是本機磁碟上的完整路徑，不能是磁碟根目錄、相對路徑或網路資料夾；已有任何檔案（包含隱藏檔）的資料夾一律拒絕，
   所以解除安裝只刪除 Setup 安裝的檔案，之後才加入的檔案與資料夾會保留。
   - 只為目前使用者：拒絕 `Program Files`、`Program Files (x86)` 與 Windows 資料夾（即使 Setup 有系統管理員權限），
@@ -1029,32 +1030,59 @@ Windows WebView2 與伺服器所需的 Java 由電腦提供。
   Setup 無法讀取或關閉其他使用者的程式，只能等它們結束。
 - 靜默安裝參數：`/S` 靜默；`/CurrentUser` 或 `/AllUsers` 指定新安裝的範圍（兩者同時使用時拒絕）；`/D=<資料夾>` 指定新安裝的資料夾，
   必須是最後一個參數且不加引號；不是完整路徑的 `/D=` 會被 NSIS 本身忽略，Setup 改用該範圍的預設資料夾。例如 `InstanceHarbor-<版本>-windows-x64-setup.exe /S /AllUsers /D=D:\Apps\InstanceHarbor`。
-  更新時可以省略範圍與資料夾；指定時必須與已登記的相同。`/Elevated` 與 `/Continue` 只供 Setup 提升權限時內部使用。
+  更新時可以省略範圍與資料夾；指定時必須與已登記的相同。`/Elevated`、`/Continue` 與 `/Lang=` 只供 Setup 提升權限時內部使用。
 - 解除安裝程式依自己所在的資料夾核對 `HKCU` 或 `HKLM` 的登錄；所有使用者範圍沒有系統管理員權限時，同樣以 UAC 重新啟動自己。
+
+#### 語言選擇與完成頁（#149、#148）
+
+- 每次互動執行 Setup（新安裝、更新、修復與降級）都先顯示語言選擇對話框（NSIS 內建的 LangDLL），選項為 English 與繁體中文，不記住上次的選擇。
+  預設值依 Windows 顯示語言：繁體中文（zh-TW、zh-HK、zh-MO）預設繁體中文，其他一律 English。按「取消」時不做任何變更，退出碼為 4。
+  `/S` 不顯示對話框，直接用預設規則。
+- 選擇的語言套用到所有頁面與訊息框。NSIS 在 `.onInit` 結束後才把 `$LANGUAGE` 套用到訊息，所以 `.onInit` 只決定語言；
+  互動執行時，架構、WebView2、範圍與版本的檢查和詢問（`Prepare`）改在 `.onGUIInit` 執行，靜默執行時仍在 `.onInit` 執行。
+  提升權限的那份 Setup 由 `/Lang=<語言 ID>` 沿用第一份的選擇，不再詢問。
+- 解除安裝程式不詢問語言，依同一條 Windows 顯示語言規則顯示頁面（其訊息框目前只有英文）。
+- 安裝完成後顯示完成頁，標題與說明依這次是新安裝、更新、修復或降級而不同，並有預設勾選的「啟動 InstanceHarbor」。
+  按「完成」時勾選才啟動 InstanceHarbor（`--stable-default`，與「開始」捷徑相同），未勾選只結束 Setup，退出碼都是 0。
+  安裝中途失敗時不顯示完成頁。`/S` 不顯示完成頁，也不啟動 InstanceHarbor。
+- 啟動 InstanceHarbor 時不讓它繼承系統管理員權限：
+  - 沒有系統管理員權限的 Setup（只為目前使用者安裝）直接啟動安裝資料夾的 `InstanceHarbor.exe`。
+  - 經 UAC 提升權限的那份 Setup 不自己啟動，以內部退出碼 6 結束；等待它的第一份 Setup 以登入使用者的一般權限，
+    啟動 `HKLM` 登錄的安裝資料夾中的 `InstanceHarbor.exe`，再以退出碼 0 結束。一般使用者以另一位系統管理員帳密核准 UAC 時，也由原使用者啟動。
+  - 使用者自己以系統管理員身分執行的 Setup（例如「以系統管理員身分執行」，沒有第一份 Setup 可以代為啟動）改由 Explorer 開啟「開始」捷徑，
+    與等待頁的「開啟 InstanceHarbor」相同。
+- GUI 的自動更新（#65）啟動 Setup 時沒有參數，所以更新結束時保持勾選即可回到 InstanceHarbor。
 
 驗證方式：
 
+- `src/console-runtime.test.mjs` 檢查語言對話框、`.onInit` 不顯示訊息框、`/Lang=` 傳遞與完成頁的啟動方式。
 - `tests/verify-windows-setup-version.ps1 -Compiler <makensis.exe>` 一併編譯 `tests/windows-setup-scope.nsi`，在主機上檢查範圍決策與資料夾規則
   （只在暫存資料夾建立與刪除資料夾，Program Files 與 Windows 資料夾在寫入前就被拒絕）。
 - `tests/acceptance/verify-windows-setup-scope.ps1` 是 Windows Sandbox 驗收，**不在主機安裝任何東西**。它以 `packaging/pack-windows-setup.ps1`
   從已核對的 ZIP 建立 Setup，另以同一份檔案建立下一個修補版號的 Setup，寫出 `.wsb` 並啟動 Sandbox，最後列出 PASS／FAIL：
 
   ```powershell
-  ./tests/acceptance/verify-windows-setup-scope.ps1 -Compiler <makensis.exe> -Package <ZIP> -PackageSha256 <SHA-256> -FakeServer <controlled-server.exe> -SandboxFix <含 Install-CjkFonts.ps1 的資料夾> -Evidence <新資料夾>
+  ./tests/acceptance/verify-windows-setup-scope.ps1 -Compiler <makensis.exe> -Package <ZIP> -PackageSha256 <SHA-256> -FakeServer <controlled-server.exe> -SandboxFix <含 Install-CjkFonts.ps1 的資料夾> -PreviousSetup <已發布的 -setup.exe> -Evidence <新資料夾>
   ```
 
   `-SandboxFix` 是維護者的 Sandbox 修正資料夾（繁中字型連結與可用的 WebView2），唯讀對映到 Sandbox 的 `C:\CjkSetup`，
-  並在登入時先執行它。`-OnlyUac` 只跑下面的第二階段；`-OnlyExtra` 只跑英文介面、UAC 按「否」與一般使用者這幾組案例
-  （與 `-OnlyUac` 一起使用時只跑後兩組）。
+  並在登入時先執行它。`-PreviousSetup` 是已發布的 Setup（例如 1.3.0，先核對它與 GitHub release 公布的 SHA-256），用來驗證從該版更新；
+  省略時這幾個案例記為 SKIP。`-OnlyUac` 只跑下面的第二階段；`-OnlyExtra` 只跑英文介面、UAC 按「否」與一般使用者這幾組案例
+  （與 `-OnlyUac` 一起使用時只跑後兩組）；`-OnlyFinish` 只跑兩個階段的語言選擇與完成頁案例。
 
   `-FakeServer` 是 `tests/controlled-server.rs` 編譯出的測試替身（見 `tests/acceptance/verify-resident-manager.ps1`）。Sandbox 沒有 Visual C++ 執行階段，必須以 `rustc --edition 2021 -C target-feature=+crt-static tests/controlled-server.rs -o <資料夾>\java.exe` 靜態連結編譯；動態連結的替身在 Sandbox 內無法啟動，伺服器相關案例會以 `JavaProbeFailed` 失敗。
   Sandbox 帳號預設是已提升權限的系統管理員，UAC 關閉；第一階段在這個狀態驗證兩種範圍的安裝、修復、更新、降級、執行中等待、
-  其他使用者占用、資料夾規則、互動頁面與解除安裝；最後以**只有英文**的測試用 Setup 核對範圍頁、資料夾頁、等待頁與錯誤訊息的英文文字。
-  這份 Setup 由腳本在 `-Evidence` 內複製 `windows-setup.nsi`、移除繁中字串後編譯，只供測試、不會發布。
-  只改語言判斷不夠：`.onInit` 裡的訊息（修復或更新的詢問、範圍衝突）使用 NSIS 啟動時自行選的語言，不是 `.onInit` 設定的 `$LANGUAGE`。
+  其他使用者占用、資料夾規則、互動頁面與解除安裝；每個互動 Setup 都先回答語言對話框，安裝後經過完成頁。
+  語言與完成頁案例：Sandbox 顯示繁體中文時預設選繁體中文，另以三份測試用 Setup（腳本在 `-Evidence` 內把讀取顯示語言的那一行
+  換成 en-US、zh-HK、zh-CN 後編譯，只供測試、不會發布）核對其他顯示語言的預設值；選 English 後歡迎頁、範圍頁、更新詢問與完成頁都是英文，
+  預設繁中時修復詢問與完成頁是繁中；完成頁勾選時按「完成」會啟動 InstanceHarbor，未勾選不啟動；`/S` 不顯示對話框與完成頁、不啟動；
+  有 `-PreviousSetup` 時，從該版在 InstanceHarbor 開著時以 CreateProcess（與 GUI 更新相同）更新，完成後重新開啟。
+  最後選 English 核對範圍頁、資料夾頁、等待頁與錯誤訊息的英文文字。
   接著腳本開啟 UAC 並重開 Sandbox，第二階段以 medium integrity 執行：
   一般權限的目前使用者安裝、經 UAC 的所有使用者安裝（先設為不詢問直接提升）、以 CreateProcess 啟動的更新、解除安裝、
-  範圍頁提升權限後由資料夾頁接續，再改為需要確認：UAC 確認視窗出現，由已提升的小幫手結束確認視窗（「無法以系統管理員權限啟動」、退出碼 2）。
+  範圍頁提升權限後由資料夾頁接續；完成頁案例確認目前使用者安裝、經範圍頁的所有使用者安裝與從 `-PreviousSetup` 更新所有使用者安裝後，
+  啟動的 InstanceHarbor 都不是 elevated（權杖 `TokenElevation` 為 0、medium integrity），提升權限的那份 Setup 沿用選擇的語言
+  （已提升權限的視窗不接受 medium 程序的操作，由已提升的小幫手代按，記錄在 `run.log` 的 `elevated driver`）。再改為需要確認：UAC 確認視窗出現，由已提升的小幫手結束確認視窗（「無法以系統管理員權限啟動」、退出碼 2）。
   之後腳本以這個工作階段 `winlogon.exe` 的 SYSTEM 權杖啟動 SYSTEM 小幫手（`C:\ih-agent`）：UAC 確認視窗以 SYSTEM 執行，
   只有同等級的程序能按它的按鈕。小幫手以 UI Automation 按「否」（Windows 回傳 `ERROR_CANCELLED`：中英文都顯示「沒有取得確認」，
   互動時留在範圍頁，靜默時退出碼 4），也記錄確認視窗的文字。接著以一般使用者帳號（以帳密啟動的程序）執行 Setup：

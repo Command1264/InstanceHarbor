@@ -4,6 +4,13 @@ import { test } from 'node:test'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const manifest = JSON.parse(read('../packaging/console-runtime.json'))
+// The body of one NSIS function, found by its whole name (Prepare is not PrepareProbe).
+const functionBody = (source, name) => {
+  const start = source.split(/\r?\n/).findIndex(line => line === `Function ${name}`)
+  assert.ok(start >= 0, `Function ${name}`)
+  const text = source.split(/\r?\n/).slice(start).join('\n')
+  return text.slice(0, text.indexOf('FunctionEnd'))
+}
 
 // native_console.rs checks the same pins through a Rust test.
 test('packaging and installation pin the console runtime in packaging/console-runtime.json', () => {
@@ -66,7 +73,7 @@ test('stable executables need no Visual C++ Redistributable', () => {
 
 test('Setup checks WebView2 on every run and compares the installed version', () => {
   const setup = read('../packaging/windows-setup.nsi')
-  const init = setup.slice(setup.indexOf('Function .onInit'), setup.indexOf('FunctionEnd', setup.indexOf('Function .onInit')))
+  const init = functionBody(setup, 'Prepare')
   // Before any installed-version branch, so an update or repair also checks it.
   assert.ok(init.indexOf('Call RequireWebView2') < init.indexOf('ReadRegStr $1 HKCU "${UNINSTALL_KEY}"'))
   assert.match(init, /Call CompareVersions/)
@@ -120,9 +127,56 @@ test('the WebView2 prompt and Setup default to English unless Traditional Chines
   assert.match(prompt, /join\("preferences\.json"\)/)
 })
 
+test('Setup asks for its language on every run and applies it to every message (#149)', () => {
+  const setup = read('../packaging/windows-setup.nsi')
+  const body = name => functionBody(setup, name)
+  const init = body('.onInit')
+  // The display-language rule picks the default; the dialog offers both, never remembered.
+  assert.ok(init.indexOf('!insertmacro DisplayLanguage') < init.indexOf('Call ChooseLanguage'))
+  assert.match(body('ChooseLanguage'), /LangDLL::LangDialog .* A "English" \$\{LANG_ENGLISH\} "繁體中文" \$\{LANG_TRADCHINESE\} ""/)
+  assert.doesNotMatch(setup, /MUI_LANGDLL_REGISTRY|MUI_LANGDLL_SAVELANGUAGE/)
+  // /S shows no dialog; the copy with administrator rights takes the first copy's choice.
+  assert.match(init, /IfSilent \+2\r?\n\s*Call ChooseLanguage/)
+  assert.match(init, /\$\{GetOptions\} \$R9 "\/Lang=" \$0/)
+  for (const elevate of ['"/Elevated /Lang=$LANGUAGE"', '"/AllUsers /Elevated /Lang=$LANGUAGE"', '"/AllUsers /Elevated /Continue /Lang=$LANGUAGE"']) {
+    assert.ok(setup.includes(`StrCpy $R9 ${elevate}`), elevate)
+  }
+  // NSIS applies $LANGUAGE to messages only after .onInit, so no message box is shown there.
+  assert.doesNotMatch(init, /MessageBox/)
+  assert.match(init, /IfSilent 0 \+2\r?\n\s*Call Prepare/)
+  assert.match(setup, /!define MUI_CUSTOMFUNCTION_GUIINIT GuiInit/)
+  assert.match(body('GuiInit'), /Call Prepare/)
+  // The uninstaller does not ask; it uses the display-language rule.
+  assert.match(body('un.onInit'), /!insertmacro DisplayLanguage/)
+})
+
+test('Setup ends with a finish page that starts InstanceHarbor without administrator rights (#148)', () => {
+  const setup = read('../packaging/windows-setup.nsi')
+  const body = name => functionBody(setup, name)
+  assert.ok(setup.indexOf('!insertmacro MUI_PAGE_INSTFILES') < setup.indexOf('!insertmacro MUI_PAGE_FINISH'))
+  assert.match(setup, /!define MUI_FINISHPAGE_RUN_FUNCTION StartInstalled/)
+  assert.doesNotMatch(setup, /MUI_FINISHPAGE_RUN_NOTCHECKED/)
+  // Only after a completed installation, with the texts of what Setup did.
+  assert.match(body('FinishPre'), /StrCmp \$Completed "1" \+2\r?\n\s*Abort/)
+  for (const name of ['FinishInstalledTitle', 'FinishInstalled', 'FinishUpdatedTitle', 'FinishUpdated', 'FinishRepairedTitle',
+    'FinishRepaired', 'FinishDowngradedTitle', 'FinishDowngraded', 'FinishRun']) {
+    for (const language of ['LANG_TRADCHINESE', 'LANG_ENGLISH']) {
+      assert.ok(setup.includes(`LangString ${name} ${'$'}{${language}}`), `${name} ${language}`)
+    }
+  }
+  // The copy with administrator rights never starts it: it asks the first copy, which
+  // starts the registered installation for all users with the signed-in user's rights.
+  const start = body('StartInstalled')
+  assert.ok(start.indexOf('SetErrorLevel ${EXIT_START_APP}') < start.indexOf('Exec '))
+  assert.match(start, /Exec '"\$WINDIR\\explorer\.exe" "\$\{SHORTCUT\}"'/)
+  assert.match(body('StartAfterElevated'), /ReadRegStr \$1 HKLM "\$\{UNINSTALL_KEY\}" "InstallLocation"/)
+  assert.match(body('ElevateAndQuit'), /Call StartAfterElevated\r?\n\s*SetErrorLevel \$R0/)
+  assert.match(body('ScopeLeave'), /Call StartAfterElevated\r?\n\s*SetErrorLevel \$R0/)
+})
+
 test('Setup refuses the wrong architecture, warns under emulation and records its own (#66)', () => {
   const setup = read('../packaging/windows-setup.nsi')
-  const init = setup.slice(setup.indexOf('Function .onInit'), setup.indexOf('FunctionEnd', setup.indexOf('Function .onInit')))
+  const init = functionBody(setup, 'Prepare')
   assert.match(init, /Call DecideArchitecture/)
   // The emulation question comes once, before elevation and before the WebView2 check.
   assert.ok(init.indexOf('$(EmulatedAsk)') < init.indexOf('Call RequireWebView2'))
