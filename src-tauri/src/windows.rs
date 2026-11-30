@@ -82,6 +82,8 @@ mod server_removal;
 mod scan_policy;
 #[path = "global_java.rs"]
 mod global_java;
+#[path = "global_jvm.rs"]
+mod global_jvm;
 #[path = "stop_retry.rs"]
 mod stop_retry;
 #[path = "world_live.rs"]
@@ -113,7 +115,7 @@ fn supported_schema(value: &str) -> bool {
     value == SCHEMA || PREVIOUS_SCHEMAS.contains(&value)
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Jvm {
     min_mib: Option<u32>,
@@ -123,7 +125,7 @@ struct Jvm {
     advanced: Vec<String>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum GarbageCollector {
     G1,
@@ -760,6 +762,29 @@ fn registered_java_present(path: &Path) -> Result<()> {
         }
         Err(error) => Err(format!("JavaExecutableUnreadable: {error}")),
     }
+}
+
+const LAUNCH_JVM_FILE: &str = "launch-jvm.json";
+
+/// The JVM arguments the start preflight checked. A run folder without the
+/// file (written by an older build) merges the settings again.
+fn chosen_run_jvm(root: &Path, folder: &Path, config: &Instance) -> Result<Vec<String>> {
+    let path = folder.join(LAUNCH_JVM_FILE);
+    if !path.exists() {
+        return global_jvm::effective(root, config.jvm.as_ref())?.arguments();
+    }
+    no_redirect(&path)?;
+    let args: Vec<String> = read(&path)?;
+    if args.len() > 32 || args.iter().any(|arg| !arg.starts_with("-X") || arg.len() > 64 || arg.chars().any(char::is_control)) {
+        return Err("InvalidJvmOption".into());
+    }
+    Ok(args)
+}
+
+/// `JvmProbeFailed` with the arguments Java was probed with, so the message
+/// shows the merged values.
+fn jvm_probe_error(args: &[String], error: &str) -> String {
+    format!("JvmProbeFailed:[{}]:{error}", args.join(" "))
 }
 
 fn chosen_run_java(folder: &Path) -> Result<PathBuf> {
@@ -1537,6 +1562,9 @@ fn console_plan(root: &Path, config: &Instance) -> Result<Value> {
 struct StartPlan {
     config: Instance,
     executable: PathBuf,
+    /// Instance, global and built-in options merged once, so the probe and
+    /// the Host's command line use the same values (#150).
+    jvm: Vec<String>,
     yaml_preflight: Option<Value>,
 }
 
@@ -1581,8 +1609,10 @@ fn plan_start(root: &Path, config: &Instance) -> Result<StartPlan> {
     no_redirect(&core_artifact::jar(&path, config))?;
     instance_port_free(config)?;
     let executable = launch_java(root, config, &path)?;
-    if let Some(jvm) = &config.jvm {
-        probe_java(&executable, &jvm.arguments()?).map_err(|error| format!("JvmProbeFailed:{error}"))?;
+    let options = global_jvm::effective(root, config.jvm.as_ref())?;
+    let jvm = options.arguments()?;
+    if options.customized() {
+        probe_java(&executable, &jvm).map_err(|error| jvm_probe_error(&jvm, &error))?;
     }
     let yaml_preflight = if proxy_profile.is_none() {
         policy_settings::yaml_preflight::check_start(root, &config.name)
@@ -1593,12 +1623,13 @@ fn plan_start(root: &Path, config: &Instance) -> Result<StartPlan> {
     Ok(StartPlan {
         config: refreshed,
         executable,
+        jvm,
         yaml_preflight,
     })
 }
 
 fn launch_start(root: &Path, plan: StartPlan, attempt: u8, console_window: bool) -> Result<Value> {
-    let StartPlan { config, executable, yaml_preflight } = plan;
+    let StartPlan { config, executable, jvm, yaml_preflight } = plan;
     let config = &config;
     let run = format!("{}-{}", std::process::id(), clock());
     let folder = root.join("runs").join(&config.name);
@@ -1613,6 +1644,7 @@ fn launch_start(root: &Path, plan: StartPlan, attempt: u8, console_window: bool)
     if config.java.as_os_str().is_empty() {
         save(&folder.join("launch-java.json"), &executable)?;
     }
+    save(&folder.join(LAUNCH_JVM_FILE), &jvm)?;
     if attempt > 0 {
         save(&folder.join("auto-restart-attempt.json"), &attempt)?;
     } else if console_window {
@@ -1904,7 +1936,7 @@ fn host(root: &Path, config: &Instance, run_id: &str) -> Result<Value> {
     let host_image = this.canonicalize().map_err(fail)?;
     let gui_image = this.with_file_name(crate::desktop_channel::GUI_EXECUTABLE).canonicalize().map_err(fail)?;
     let expected = [host_image, gui_image];
-    let args = config.jvm.clone().unwrap_or_default().arguments()?;
+    let args = chosen_run_jvm(root, &folder, config)?;
     let stdout = File::create_new(folder.join("stdout.log")).map_err(fail)?;
     let stderr = File::create_new(folder.join("stderr.log")).map_err(fail)?;
     let mut startup_log = File::open(folder.join("stdout.log")).map_err(fail)?;
@@ -2507,6 +2539,9 @@ fn dispatch_with_progress(
     if let Some(result) = global_java::dispatch(&root, verb, args) {
         return result;
     }
+    if let Some(result) = global_jvm::dispatch(&root, verb, args) {
+        return result;
+    }
     if let Some(result) = creation_defaults::dispatch(&root, verb, args) {
         return result;
     }
@@ -3035,6 +3070,25 @@ mod start_preflight_tests {
         };
         save(&record_path(&root, "agent"), &config).unwrap();
         (parent, root, config)
+    }
+
+    #[test]
+    fn the_host_starts_java_with_the_merged_arguments_the_preflight_wrote() {
+        let (parent, root, mut config) = workspace_with_missing_java();
+        let folder = root.join("runs").join(&config.name);
+        fs::create_dir_all(&folder).unwrap();
+        // A run folder from an older build has no file: the settings are merged again.
+        fs::write(root.join("global-jvm.json"), br#"{"minMib":null,"maxMib":2048,"gc":"g1","advanced":["-XX:MaxGCPauseMillis=100"]}"#).unwrap();
+        config.jvm = Some(Jvm { min_mib: Some(512), max_mib: None, gc: None, advanced: vec![] });
+        assert_eq!(chosen_run_jvm(&root, &folder, &config).unwrap(),
+            ["-Xms512m", "-Xmx2048m", "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=100"]);
+        // The preflight's file wins, even if the global settings changed after it.
+        save(&folder.join(LAUNCH_JVM_FILE), &["-Xms512m", "-Xmx2048m"]).unwrap();
+        fs::write(root.join("global-jvm.json"), br#"{"minMib":null,"maxMib":4096,"gc":null}"#).unwrap();
+        assert_eq!(chosen_run_jvm(&root, &folder, &config).unwrap(), ["-Xms512m", "-Xmx2048m"]);
+        save(&folder.join(LAUNCH_JVM_FILE), &["-jar", "-Xmx1m"]).unwrap();
+        assert_eq!(chosen_run_jvm(&root, &folder, &config).unwrap_err(), "InvalidJvmOption");
+        fs::remove_dir_all(&parent).unwrap();
     }
 
     #[test]

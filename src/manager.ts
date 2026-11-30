@@ -3,6 +3,7 @@ import { tr, type LanguagePreference, type MessageId, type TimeFormat } from './
 import type { SelectionColorPreference } from './theme'
 import type { ConsoleChoice } from './console-tier.ts'
 import { javaStartErrorId } from './java-start-error.ts'
+import { jvmErrorText } from './jvm-inheritance.ts'
 import type { CoreUpdateProgress } from './core-progress.ts'
 import type { RegistryIssue, StateIssue } from './registry-issues.ts'
 export { consoleFallbackReason, consoleSummary, type ConsoleChoice, type ConsolePlan } from './console-tier.ts'
@@ -258,6 +259,8 @@ export function errorText(error: unknown) {
   if (raw.includes('CoreMaintenancePending')) return tr('manager.error.coreMaintenancePending')
   if (raw.includes('CoreArtifactChanged')) return tr('manager.error.coreArtifactChanged')
   if (raw.includes('InvalidAutoRestartPolicy')) return tr('manager.error.invalidAutoRestartPolicy')
+  const jvm = jvmErrorText(raw, tr)
+  if (jvm) return jvm
   if (raw.includes('InvalidJvmOption')) return tr('manager.error.invalidJvmOption')
   if (raw.includes('JvmProbeFailed')) return tr('manager.error.jvmProbeFailed')
   if (raw.includes('InvalidJvmMemory')) return tr('manager.error.invalidJvmMemory')
@@ -266,6 +269,8 @@ export function errorText(error: unknown) {
   if (raw.includes('JavaScanDirectoryConflict')) return tr('manager.error.javaScanDirectoryConflict')
   if (raw.includes('AutoJavaUnavailable')) return tr('manager.error.autoJavaUnavailable')
   if (raw.includes('GlobalJavaConflict')) return tr('manager.error.globalJavaConflict')
+  if (raw.includes('GlobalJvmConflict')) return tr('manager.error.globalJvmConflict')
+  if (raw.includes('InvalidGlobalJvmSettings')) return tr('manager.error.invalidGlobalJvmSettings')
   if (raw.includes('CreationDefaultsConflict')) return tr('manager.error.creationDefaultsConflict')
   if (raw.includes('SettingsProfileNameTaken')) return tr('manager.error.settingsProfileNameTaken')
   if (raw.includes('InvalidSettingsProfileName')) return tr('manager.error.invalidSettingsProfileName')

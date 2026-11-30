@@ -552,6 +552,8 @@ const baseMessages = {
   'settings.javaVerified': ['Java 與 JVM 參數已通過核對', 'Java and JVM options verified'],
   'settings.javaRestoreField': ['恢復預設值（{field}）', 'Restore Default ({field})'],
   'settings.javaRestoreFieldHelp': ['將此欄位改為適用的預設值。儲存後生效。', 'Use the applicable default for this field. Save to apply it.'],
+  'settings.javaInheritField': ['沿用全域（{field}）', 'Use Global ({field})'],
+  'settings.javaInheritFieldHelp': ['清空此欄位，改用「應用程式設定 → Java 與 JVM」的值；全域也未設定時使用內建預設。儲存後生效。', 'Clear this field to use the value from Application settings → Java and JVM, or the built-in default if no global value is set. Save to apply it.'],
   'settings.javaUndoField': ['還原這次變更（{field}）', 'Undo Draft Change ({field})'],
   'settings.javaUndoFieldHelp': ['將此欄位還原為上次儲存的值。', 'Restore the last saved value for this field.'],
   'settings.restartAdvanced': ['使用進階重試策略', 'Use advanced retry policy'],

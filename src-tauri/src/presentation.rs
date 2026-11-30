@@ -678,17 +678,31 @@ fn assert_settings_revision(instance: &Instance, expected: &str) -> Result<()> {
     Ok(())
 }
 
-fn probe_settings_java(executable: &str, options: Option<&Jvm>) -> Result<PathBuf> {
-    let arguments = options.map(Jvm::arguments).transpose()?;
+/// The instance's own JVM fields, then the options it starts with once
+/// merged with the global settings (#150).
+fn checked_jvm(root: &Path, options: Option<&Jvm>) -> Result<(Vec<String>, bool)> {
+    if let Some(own) = options {
+        global_jvm::validate_fields(own)?;
+    }
+    let merged = global_jvm::effective(root, options)?;
+    Ok((merged.arguments()?, merged.customized()))
+}
+
+fn explicit_settings_java(executable: &str) -> Result<PathBuf> {
     if ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"]
         .iter()
         .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
     {
         return Err("JavaEnvironmentOverride".into());
     }
-    let path = validated_java(executable)?;
-    if let Some(arguments) = arguments {
-        probe_java(&path, &arguments).map_err(|error| format!("JvmProbeFailed:{error}"))?;
+    validated_java(executable)
+}
+
+fn probe_settings_java(root: &Path, executable: &str, options: Option<&Jvm>) -> Result<PathBuf> {
+    let (arguments, customized) = checked_jvm(root, options)?;
+    let path = explicit_settings_java(executable)?;
+    if customized {
+        probe_java(&path, &arguments).map_err(|error| jvm_probe_error(&arguments, &error))?;
     }
     Ok(path)
 }
@@ -696,23 +710,19 @@ fn probe_settings_java(executable: &str, options: Option<&Jvm>) -> Result<PathBu
 fn java_check(root: &Path, name: &str, raw: &str) -> Result<Value> {
     let prior = active_instance(root, name)?;
     let draft = settings_draft(&prior, raw)?;
-    let default = Jvm::default();
-    let options = draft
-        .jvm
-        .as_ref()
-        .or(prior.jvm.as_ref())
-        .unwrap_or(&default);
+    let options = draft.jvm.as_ref().or(prior.jvm.as_ref());
+    // The check uses the same merged arguments as the next start.
+    let (arguments, _) = checked_jvm(root, options)?;
     let java = if draft.java.trim().is_empty() && prior.can_inherit_java() {
         let mut automatic = prior.clone();
         automatic.java.clear();
-        let java = launch_java(root, &automatic, &instance_path(root, name)?)?;
-        probe_java(&java, &options.arguments()?).map_err(|error| format!("JvmProbeFailed:{error}"))?;
-        java
+        launch_java(root, &automatic, &instance_path(root, name)?)?
     } else {
-        probe_settings_java(&draft.java, Some(options))?
+        explicit_settings_java(&draft.java)?
     };
+    probe_java(&java, &arguments).map_err(|error| jvm_probe_error(&arguments, &error))?;
     assert_settings_revision(&active_instance(root, name)?, &draft.revision)?;
-    Ok(json!({"valid":true,"path":path_format::display(&java),"checkedAt":epoch_ms()}))
+    Ok(json!({"valid":true,"path":path_format::display(&java),"arguments":arguments,"checkedAt":epoch_ms()}))
 }
 
 fn replace_port(text: &str, old: u16, new: u16) -> Result<String> {
@@ -794,9 +804,10 @@ fn save_instance_settings(root: &Path, name: &str, raw: &str) -> Result<Value> {
         return Err("InvalidAutoRestartPolicy".into());
     }
     let new_java = if input.java.trim().is_empty() && prior.can_inherit_java() {
+        checked_jvm(root, input.jvm.as_ref().or(prior.jvm.as_ref()))?;
         PathBuf::new()
     } else {
-        probe_settings_java(&input.java, input.jvm.as_ref().or(prior.jvm.as_ref()))?
+        probe_settings_java(root, &input.java, input.jvm.as_ref().or(prior.jvm.as_ref()))?
     };
     assert_settings_revision(&instance(root, name)?, &input.revision)?;
     let folder = instance_path(root, name)?;
@@ -870,9 +881,10 @@ fn queue_instance_settings(root: &Path, name: &str, prior: &Instance, raw: &str)
     if let Some(timing) = input.timing { updated.timing = Some(timing); }
     if let Some(policy) = input.auto_restart { updated.auto_restart = Some(policy); }
     let new_java = if input.java.trim().is_empty() && prior.can_inherit_java() {
+        checked_jvm(root, updated.jvm.as_ref())?;
         PathBuf::new()
     } else {
-        probe_settings_java(&input.java, updated.jvm.as_ref())?
+        probe_settings_java(root, &input.java, updated.jvm.as_ref())?
     };
     let folder = instance_path(root, name)?;
     let props = folder.join("server.properties");
@@ -955,7 +967,7 @@ pub(super) fn apply_deferred_instance(root: &Path, name: &str) -> Result<()> {
     port_free(current.port)?;
     if !target.can_inherit_java() || !target.java.as_os_str().is_empty() {
         let target_java = target.java.to_str().ok_or("InvalidJavaPath")?;
-        probe_settings_java(target_java, target.jvm.as_ref())?;
+        probe_settings_java(root, target_java, target.jvm.as_ref())?;
     }
     if target.port != current.port {
         port_unassigned(root, target.port, name)?;

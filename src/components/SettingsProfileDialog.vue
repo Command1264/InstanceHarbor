@@ -142,10 +142,11 @@ defineExpose({ open })
       <fieldset>
         <legend><label><input v-model="draft.jvm.include" type="checkbox"> {{ t('profiles.field.jvm') }}</label></legend>
         <div v-if="draft.jvm.include" class="profile-grid">
-          <label>{{ t('profiles.jvmMin') }}<input v-model="draft.jvm.minMib" inputmode="numeric" name="profile-jvm-min"></label>
-          <label>{{ t('profiles.jvmMax') }}<input v-model="draft.jvm.maxMib" inputmode="numeric" name="profile-jvm-max"></label>
+          <p class="hint wide">{{ t('profiles.jvmInheritHint') }}</p>
+          <label>{{ t('profiles.jvmMin') }}<input v-model="draft.jvm.minMib" inputmode="numeric" name="profile-jvm-min" :placeholder="t('profiles.jvmInherit')"></label>
+          <label>{{ t('profiles.jvmMax') }}<input v-model="draft.jvm.maxMib" inputmode="numeric" name="profile-jvm-max" :placeholder="t('profiles.jvmInherit')"></label>
           <label>{{ t('profiles.jvmGc') }}<select v-model="draft.jvm.gc" name="profile-jvm-gc"><option value="">{{ t('profiles.jvmGcDefault') }}</option><option value="g1">G1</option><option value="parallel">Parallel</option><option value="serial">Serial</option></select></label>
-          <label class="wide">{{ t('settingsPage.jvmFlags') }}<textarea v-model="draft.jvm.advanced" rows="2" name="profile-jvm-flags"></textarea></label>
+          <label class="wide">{{ t('settingsPage.jvmFlags') }}<textarea v-model="draft.jvm.advanced" rows="2" name="profile-jvm-flags" :placeholder="t('profiles.jvmInherit')"></textarea></label>
         </div>
       </fieldset>
       <fieldset>
