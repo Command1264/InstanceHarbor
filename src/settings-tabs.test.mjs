@@ -28,26 +28,33 @@ test('application settings are grouped in the confirmed order (#151)', () => {
   assert.deepEqual(both('settings.scan'), ['伺服器資料夾', 'Server folders'])
   // Each heading names its group for screen readers, and the current tab keeps aria-current.
   assert.match(page, /role="group" :aria-labelledby="'settings-group-'\+group\.id"/)
-  assert.match(page, /:aria-current="tab===item\.id\?'page':undefined" @click="switchTab\(item\.id\)"/)
+  assert.match(page, /:aria-current="tab===item\.id\?'page':undefined" :data-label="t\(item\.label\)" @click="switchTab\(item\.id\)"/)
+  // The side list is as wide as its bold labels, so selecting a tab never changes where a label wraps.
+  const css = read('./app.css')
+  assert.match(css, /\.settings-layout\{[^}]*grid-template-columns:minmax\(155px,max-content\) minmax\(0,1fr\)/)
+  assert.match(css, /\.settings-nav button\[data-label\]::after\{content:attr\(data-label\);[^}]*font-weight:600\}/)
   assert.doesNotMatch(page, /'creation'/, 'the creation tab is merged into Server folders')
 })
 
-test('Server folders saves the managed folders and the new server location separately (#151)', () => {
+test('Server folders saves both blocks through the shared footer (#151)', () => {
   const page = read('./SettingsPage.vue')
-  // The page footer would be ambiguous between the two blocks, so each block has its own actions.
-  assert.match(page, /<div v-if="tab!=='cache' && tab!=='scan'" class="settings-footer">/)
-  const scan = page.slice(page.indexOf(`<template v-else-if="tab==='scan'">`), page.indexOf(`<template v-else-if="tab==='global-java'">`))
-  assert.match(scan, /class="settings-footer section-actions"[\s\S]*@click="reset"[\s\S]*@click="save\(\)"/)
-  assert.match(scan, /<CreationDefaultsSection ref="creationSection"[\s\S]*@dirty="creationDirty=\$event" @saving="creationSaving=\$event"/)
-  // Either block's unsaved draft asks before leaving, and discarding resets both.
-  assert.match(page, /const pageDirty=computed\(\(\)=>dirty\.value \|\| \(tab\.value==='scan' && creationDirty\.value\)\)/)
-  assert.match(page, /function switchTab\(next:Tab\)\{if\(busy\.value\|\|next===tab\.value\)return;if\(pageDirty\.value\)/)
-  assert.match(page, /function requestClose\(\)\{if\(busy\.value\)return;if\(pageDirty\.value\)/)
-  assert.match(page, /function discardAndContinue\(\)\{reset\(\);creationSection\.value\?\.reset\(\);/)
-  const section = read('./components/CreationDefaultsSection.vue')
-  assert.match(section, /manage<CreationDefaults>\(\['creation-defaults'\]/)
-  assert.match(section, /manage<CreationDefaults>\(\['save-creation-defaults', JSON\.stringify\(\{\s*parent: parent\.value\.trim\(\) \|\| null, revision: saved\.value\.revision,/)
-  assert.match(section, /defineExpose\(\{ reset \}\)/)
+  // Like every other tab, the footer's Restore and Save cover the whole tab.
+  assert.match(page, /<div v-if="tab!=='cache'" class="settings-footer">/)
+  assert.doesNotMatch(page, /section-actions|CreationDefaultsSection/)
+  // One draft holds both blocks, so leaving with either change asks first and Restore resets both.
+  assert.match(page, /tab\.value==='scan'\?\{scan:scanPaths\(\),creation:creationParent\.value\.trim\(\)\}:null/)
+  assert.match(page, /tab\.value==='scan' && scan\.value\)\{showScan\(scan\.value\);scanIssues\.value=\{\};if\(savedCreation\.value\)showCreation\(savedCreation\.value\)\}/)
+  assert.match(page, /Promise\.all\(\[manage<ScanSnapshot>\(\['scan-policy'\],origin\),manage<CreationDefaults>\(\['creation-defaults'\],origin\)\]\)/)
+  // Only changed managed folders go through the scope confirmation; the default location alone saves directly.
+  assert.match(page, /if\(scanDirty\.value\)\{\s*if\(!confirmScope\)\{await prepareScopeSave\(\);return\}/)
+  assert.match(page, /if\(scanDirty\.value && scopePlan\.value\)\{[\s\S]*?scopeSaved=true[\s\S]*?if\(creationDirty\.value && savedCreation\.value\)\{[\s\S]*?'save-creation-defaults'/)
+  // A failed default location after saved managed folders reports a partial save and keeps only its own draft.
+  assert.match(page, /if\(scopeSaved && baseline\.value\)baseline\.value=JSON\.stringify\(\{\.\.\.JSON\.parse\(baseline\.value\),scan:scanPaths\(\)\}\)/)
+  assert.match(page, /scopeSaved\?t\('settingsPage\.partialSavedFolders'\)/)
+  assert.deepEqual(both('settingsPage.partialSavedFolders'), [
+    '管理資料夾已儲存，新伺服器的預設位置仍在草稿中',
+    'The managed folders were saved. The default location for new servers is still a draft.',
+  ])
 })
 
 test('messages point to the renamed settings tabs (#151)', () => {

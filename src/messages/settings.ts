@@ -25,6 +25,7 @@ export const settingsMessages = {
   'settingsPage.partialSaved': ['部分設定已儲存，其餘變更仍在草稿中', 'Some settings were saved. The other changes are still in the draft.'],
   'settingsPage.savedQueued': ['變更已儲存，等待伺服器停止後套用', 'Changes saved. They will be applied after the server stops.'],
   'settingsPage.saveFailedReason': ['無法儲存設定：{reason}', 'Could not save settings: {reason}'],
+  'settingsPage.partialSavedFolders': ['管理資料夾已儲存，新伺服器的預設位置仍在草稿中', 'The managed folders were saved. The default location for new servers is still a draft.'],
   'settingsPage.partialSavedJava': ['部分設定已儲存，Java 執行檔設定仍在草稿中', 'Some settings were saved. The Java executable settings are still in the draft.'],
   'settingsPage.appearanceUnverified': ['目前無法核對已儲存的外觀設定。請重新讀取。', 'Could not verify the saved appearance settings. Try reading them again.'],
   'settingsPage.pendingApplyNotice': ['可儲存變更，伺服器停止後自動套用。', 'You can save changes. They apply automatically after the server stops.'],

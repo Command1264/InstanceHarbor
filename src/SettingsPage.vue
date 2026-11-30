@@ -15,7 +15,6 @@ import { coreFamilyName } from './core-display'
 import PolicyFields from './components/PolicyFields.vue'
 import CachePanel from './components/CachePanel.vue'
 import AboutPanel from './components/AboutPanel.vue'
-import CreationDefaultsSection from './components/CreationDefaultsSection.vue'
 import type { AppUpdateStatus, UpdateChannel } from './app-update'
 import { saveUpdateSettings, showUpdateStatus, updateTabRequested } from './app-update-store'
 import WorldLiveControls from './components/WorldLiveControls.vue'
@@ -53,6 +52,7 @@ type ScopePreview = {
 }
 type GlobalJavaMode = 'automatic' | 'manual'
 type GlobalJava = { java: string; revision: string; mode?: GlobalJavaMode; manualPath?: string }
+type CreationDefaults = { parent: string | null; revision: string }
 // The rail's update hint opens this page on "About and updates".
 const tab=ref<Tab>(props.instance?'java':updateTabRequested.value?'about':'appearance')
 updateTabRequested.value=false
@@ -119,10 +119,19 @@ function setJavaFromPicker(value: string) {
   if (tab.value === 'global-java') globalJavaPath.value=pathLabel(value)
   else if (tab.value === 'java') settings.java=value
 }
-// The default location for new servers saves on its own beside the managed folders (#151).
-const creationSection=ref<{ reset:()=>void }>()
-const creationDirty=ref(false)
-const creationSaving=ref(false)
+// "Server folders" edits the managed folders and the default location for new servers;
+// the footer saves whichever changed (#151).
+const savedCreation=ref<CreationDefaults>()
+const creationParent=ref('')
+const creationPickerBusy=ref(false)
+function showCreation(snapshot: CreationDefaults) {
+  savedCreation.value=snapshot
+  creationParent.value=snapshot.parent ? pathLabel(snapshot.parent) : ''
+}
+function setCreationParent(value: string) {
+  error.value=''
+  creationParent.value=pathLabel(value)
+}
 function pathPickerFailed() {
   error.value=t('management.pickFailed')
 }
@@ -445,7 +454,7 @@ async function showScanError(failure: unknown) {
 function queueScopeValidation() {
   const epoch = ++scanValidationEpoch
   clearTimeout(scanValidationTimer)
-  if (tab.value !== 'scan' || !props.connected || !scan.value || !dirty.value) return
+  if (tab.value !== 'scan' || !props.connected || !scan.value || !scanDirty.value) return
   const input=scanPayload()
   // Keep the last server result for unrelated fields while the edited draft is checked.
   scanValidationTimer=setTimeout(async()=>{
@@ -467,7 +476,7 @@ watch([tab,()=>props.connected],()=>{queueScopeValidation()})
 onUnmounted(()=>{clearTimeout(scanValidationTimer);scanValidationEpoch++})
 
 async function prepareScopeSave(){
-  if(!scan.value||scopeSavingStart.value||scanPickerBusy.value||!dirty.value)return
+  if(!scan.value||scopeSavingStart.value||scanPickerBusy.value||!scanDirty.value)return
   const payload=scanPayload()
   scopeSavingStart.value=true
   error.value=''
@@ -620,9 +629,12 @@ const editableTab=computed(()=>['appearance','cores','about','test-admins','glob
 // "Server cores" holds the core prefetch preference (#98).
 const preferencesTab=computed(()=>['appearance','cores'].includes(tab.value))
 const globalJavaDraft=computed(()=>({mode:globalJavaMode.value,manualPath:globalJavaPath.value.trim()}))
-const draftSignature=computed(()=>JSON.stringify(tab.value==='appearance'?{theme:theme.value,selectionColor:selectionColor.value,selectionOpacity:selectionOpacity.value,invalidOpacity:selectionOpacityInvalid.value?selectionOpacityInput.value:null,language:language.value,pathSeparator:pathSeparator.value,timeFormat:timeFormat.value,consoleTitleTemplate:consoleTitleTemplate.value,fastOpen:fastOpen.value}:tab.value==='cores'?corePrefetch.value:tab.value==='about'?{channel:updateChannel.value,autoCheck:updateAutoCheck.value}:tab.value==='test-admins'?testAdminDraft.value:tab.value==='global-java'?globalJavaDraft.value:tab.value==='java'?{java:settings.java,port:settings.port,jvm:{...jvm},advancedJvm:advancedJvm.value}:tab.value==='restart'?timing:tab.value==='autorestart'?autoRestart:tab.value==='initialization'?initValues.value:tab.value==='world'?{files:worldValues.value,rules:worldRuleDraft.value}:tab.value==='scan'?scanPaths():null))
+const draftSignature=computed(()=>JSON.stringify(tab.value==='appearance'?{theme:theme.value,selectionColor:selectionColor.value,selectionOpacity:selectionOpacity.value,invalidOpacity:selectionOpacityInvalid.value?selectionOpacityInput.value:null,language:language.value,pathSeparator:pathSeparator.value,timeFormat:timeFormat.value,consoleTitleTemplate:consoleTitleTemplate.value,fastOpen:fastOpen.value}:tab.value==='cores'?corePrefetch.value:tab.value==='about'?{channel:updateChannel.value,autoCheck:updateAutoCheck.value}:tab.value==='test-admins'?testAdminDraft.value:tab.value==='global-java'?globalJavaDraft.value:tab.value==='java'?{java:settings.java,port:settings.port,jvm:{...jvm},advancedJvm:advancedJvm.value}:tab.value==='restart'?timing:tab.value==='autorestart'?autoRestart:tab.value==='initialization'?initValues.value:tab.value==='world'?{files:worldValues.value,rules:worldRuleDraft.value}:tab.value==='scan'?{scan:scanPaths(),creation:creationParent.value.trim()}:null))
 const draftDirty=computed(()=>baseline.value!=='' && draftSignature.value!==baseline.value)
 const dirty=computed(()=>draftDirty.value || (tab.value==='global-java' && javaSearchDirty.value))
+const folderBaseline=computed<{scan:ScanPaths;creation:string}|undefined>(()=>tab.value==='scan' && baseline.value ? JSON.parse(baseline.value) : undefined)
+const scanDirty=computed(()=>!!folderBaseline.value && JSON.stringify(scanPaths())!==JSON.stringify(folderBaseline.value.scan))
+const creationDirty=computed(()=>!!folderBaseline.value && creationParent.value.trim()!==folderBaseline.value.creation)
 const globalJavaCanSave=computed(()=>!!savedGlobalJava.value && dirty.value &&
   !javaPathPickerBusy.value && (!javaSearchDirty.value || javaSearchScope.value?.canSave))
 const javaCanSave = computed(() => javaFieldsReady.value && typeof settings.port === 'number' &&
@@ -637,15 +649,12 @@ function showUpdateSettings(status:AppUpdateStatus){
   updateAutoCheck.value=status.autoCheck
   updateLoaded.value=true
 }
-// The page is unsaved or busy when either block of "Server folders" is.
-const pageDirty=computed(()=>dirty.value || (tab.value==='scan' && creationDirty.value))
-const busy=computed(()=>saving.value || creationSaving.value)
-watch(pageDirty,value=>emit('dirty',value),{immediate:true})
-watch(busy,value=>emit('saving',value),{flush:'sync'})
-function switchTab(next:Tab){if(busy.value||next===tab.value)return;if(pageDirty.value){pendingTab.value=next;discardDialog.value?.showModal()}else tab.value=next}
-function discardAndContinue(){reset();creationSection.value?.reset();emit('dirty',false);discardDialog.value?.close();if(pendingTab.value)tab.value=pendingTab.value;else if(pendingClose.value)emit('close');pendingTab.value=null;pendingClose.value=false}
-function requestClose(){if(busy.value)return;if(pageDirty.value){pendingTab.value=null;pendingClose.value=true;discardDialog.value?.showModal()}else emit('close')}
-function beforeUnload(event:BeforeUnloadEvent){if(pageDirty.value||busy.value){event.preventDefault();event.returnValue=''}}
+watch(dirty,value=>emit('dirty',value),{immediate:true})
+watch(saving,value=>emit('saving',value),{flush:'sync'})
+function switchTab(next:Tab){if(saving.value||next===tab.value)return;if(dirty.value){pendingTab.value=next;discardDialog.value?.showModal()}else tab.value=next}
+function discardAndContinue(){reset();emit('dirty',false);discardDialog.value?.close();if(pendingTab.value)tab.value=pendingTab.value;else if(pendingClose.value)emit('close');pendingTab.value=null;pendingClose.value=false}
+function requestClose(){if(saving.value)return;if(dirty.value){pendingTab.value=null;pendingClose.value=true;discardDialog.value?.showModal()}else emit('close')}
+function beforeUnload(event:BeforeUnloadEvent){if(dirty.value||saving.value){event.preventDefault();event.returnValue=''}}
 watch(updateTabRequested,requested=>{if(requested && !props.instance){updateTabRequested.value=false;switchTab('about')}})
 onMounted(()=>{
   window.addEventListener('beforeunload',beforeUnload)
@@ -757,9 +766,10 @@ async function readSettings(origin:'manual'|'background'='background', profileCh
       return true
     }
     if(targetTab==='scan'){
-      const result=await manage<ScanSnapshot>(['scan-policy'],origin)
+      const [result,creation]=await Promise.all([manage<ScanSnapshot>(['scan-policy'],origin),manage<CreationDefaults>(['creation-defaults'],origin)])
       if(!current())return
       showScan(result)
+      showCreation(creation)
       markSaved()
       return true
     }
@@ -891,7 +901,7 @@ function reset(){
   else if(tab.value==='initialization' && init.value)showInitialization(init.value)
   else if(tab.value==='restart' && baseline.value)showTiming(JSON.parse(baseline.value))
   else if(tab.value==='autorestart' && baseline.value)Object.assign(autoRestart,JSON.parse(baseline.value))
-  else if(tab.value==='scan' && scan.value){showScan(scan.value);scanIssues.value={}}
+  else if(tab.value==='scan' && scan.value){showScan(scan.value);scanIssues.value={};if(savedCreation.value)showCreation(savedCreation.value)}
   else if(tab.value==='test-admins' && testAdmins.value)showTestAdmins(testAdmins.value)
   else if(tab.value==='global-java'){
     if(savedGlobalJava.value)showGlobalJava(savedGlobalJava.value)
@@ -1038,8 +1048,11 @@ async function save(confirmWorld = false, confirmScope = false){
     return
   }
   if(tab.value==='scan'){
-    if(!confirmScope){await prepareScopeSave();return}
-    if(!scopePlan.value || scopePlan.value.payload!==scanPayload() || !scopePlan.value.preview.previewRevision)return
+    // Changed managed folders are confirmed first; the default location alone saves directly.
+    if(scanDirty.value){
+      if(!confirmScope){await prepareScopeSave();return}
+      if(!scopePlan.value || scopePlan.value.payload!==scanPayload() || !scopePlan.value.preview.previewRevision)return
+    }else if(!creationDirty.value)return
   }
   if(tab.value==='autorestart' && !autoRestartPayload.value)return
   // Nodes kept beside "all" may be empty, but must still be valid to be saved.
@@ -1060,6 +1073,8 @@ async function save(confirmWorld = false, confirmScope = false){
   saving.value=true;message.value=t('action.working');error.value='';saveSucceeded.value=false;saveNeedsVerification.value=false
   let queued = false
   let searchScopeSaved = false
+  let scopeSaved = false
+  let creationStage = false
   try{
     if(preferencesTab.value){
       const next = {...props.preferences}
@@ -1125,22 +1140,33 @@ async function save(confirmWorld = false, confirmScope = false){
     else if(tab.value==='test-admins' && testAdmins.value){
       showTestAdmins(await manage<TestAdminSnapshot>(['save-test-admin-settings',JSON.stringify({...testAdminDraft.value,revision:testAdmins.value.revision})]))
     }
-    else if(tab.value==='scan' && scopePlan.value){
-      const payload={...JSON.parse(scopePlan.value.payload),previewRevision:scopePlan.value.preview.previewRevision}
-      showScan(await manage<ScanSnapshot>(['save-management-scope',JSON.stringify(payload)]))
-      scopeConfirmDialog.value?.close()
-      emit('management-changed')
+    else if(tab.value==='scan'){
+      if(scanDirty.value && scopePlan.value){
+        const payload={...JSON.parse(scopePlan.value.payload),previewRevision:scopePlan.value.preview.previewRevision}
+        showScan(await manage<ScanSnapshot>(['save-management-scope',JSON.stringify(payload)]))
+        scopeSaved=true
+        scopeConfirmDialog.value?.close()
+        emit('management-changed')
+      }
+      if(creationDirty.value && savedCreation.value){
+        creationStage=true
+        showCreation(await manage<CreationDefaults>(['save-creation-defaults',JSON.stringify({
+          parent:creationParent.value.trim()||null,revision:savedCreation.value.revision,
+        })]))
+      }
     }
     markSaved();message.value=queued?t('settingsPage.savedQueued'):(savedText.value=t('settings.saved'));saveSucceeded.value=true
   }catch(e){
     if (preferencesTab.value && rawError(e).includes('PreferencesSettingsConflict')) preferencesConflict.value=true
     if (tab.value === 'java' && /InvalidJvmOption|JvmProbeFailed/.test(rawError(e))) advancedJvmOpen.value = true
-    if (tab.value === 'scan'){
+    if (tab.value === 'scan' && !creationStage){
       scopeConfirmDialog.value?.close()
       await showScanError(e)
     }
     else error.value=t('settingsPage.saveFailedReason',{reason:errorText(e)})
-    message.value=failureText.value=searchScopeSaved?t('settingsPage.partialSavedJava'):t('settings.saveFailed')
+    // Saved managed folders stay saved; only the default location remains a draft.
+    if(scopeSaved && baseline.value)baseline.value=JSON.stringify({...JSON.parse(baseline.value),scan:scanPaths()})
+    message.value=failureText.value=searchScopeSaved?t('settingsPage.partialSavedJava'):scopeSaved?t('settingsPage.partialSavedFolders'):t('settings.saveFailed')
   }finally{
     if(searchScopeSaved)await props.refreshJava('background',true).catch(failure=>console.warn('Java list refresh failed',errorText(failure)))
     saving.value=false
@@ -1156,7 +1182,7 @@ const saveDisabled=computed(()=>saving.value || !props.connected || !editableTab
   || (tab.value==='appearance' && selectionOpacityInvalid.value) || (tab.value==='java' && !javaCanSave.value)
   || ((tab.value==='restart'||tab.value==='autorestart') && (!settings.revision||!baseline.value)) || (tab.value==='autorestart' && !autoRestartPayload.value)
   || (tab.value==='world' && !worldCanSave.value) || (tab.value==='initialization' && (!init.value || !dirty.value))
-  || (tab.value==='scan' && (!scan.value || scopeSavingStart.value || scanPickerBusy.value || !dirty.value))
+  || (tab.value==='scan' && (!scan.value || !savedCreation.value || scopeSavingStart.value || scanPickerBusy.value || creationPickerBusy.value || !dirty.value))
   || (tab.value==='global-java' && !globalJavaCanSave.value) || (tab.value==='test-admins' && (!testAdmins.value || !dirty.value || testAdminFetching.value))
   || (tab.value==='about' && (!updateLoaded.value || !dirty.value)))
 void load()
@@ -1167,7 +1193,7 @@ void load()
       <template v-if="instance"><button :aria-current="tab==='java'?'page':undefined" @click="switchTab('java')">{{ t('settings.java') }}</button><button :aria-current="tab==='restart'?'page':undefined" @click="switchTab('restart')">{{ t('settings.restart') }}</button><button :aria-current="tab==='autorestart'?'page':undefined" @click="switchTab('autorestart')">{{ t('settings.autoRestart') }}</button><button :aria-current="tab==='world'?'page':undefined" @click="switchTab('world')">{{ t('settings.world') }}</button><button :aria-current="tab==='core'?'page':undefined" @click="switchTab('core')">{{ t('settings.core') }}</button></template>
       <template v-else><div v-for="group in appTabGroups" :key="group.id" class="settings-nav-group" role="group" :aria-labelledby="'settings-group-'+group.id">
         <span :id="'settings-group-'+group.id" class="settings-nav-heading">{{ t(group.label) }}</span>
-        <button v-for="item in group.tabs" :key="item.id" :aria-current="tab===item.id?'page':undefined" @click="switchTab(item.id)">{{ t(item.label) }}</button>
+        <button v-for="item in group.tabs" :key="item.id" :aria-current="tab===item.id?'page':undefined" :data-label="t(item.label)" @click="switchTab(item.id)">{{ t(item.label) }}</button>
       </div></template>
       </nav><OverlayScroll ref="settingsScroll" class="settings-scroll" :label="t('settings.content')"><section class="sheet" :aria-busy="saving">
       <OperationButton v-if="preferencesTab && connected && (preferencesConflict || !preferencesReady || error)"
@@ -1442,13 +1468,30 @@ void load()
             @add="addScanPath(kind)" @edit="(id, path) => editScanPath(kind, id, path)"
             @picking="scanPickerBusy=$event" @failed="pathPickerFailed" @remove="id => removeScanPath(kind, id)" />
           <p v-if="scan && (scan.policy.allow.length || scan.policy.exclude.length)" class="hint">{{ t('settingsPage.scanNameRules', { allow: scanNameList(scan.policy.allow), exclude: scanNameList(scan.policy.exclude) }) }}</p>
-        <OperationButton v-if="!scan && error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
-          :busy="retryingRead" @click="retrySettings" />
-        <p v-if="error && !pickerDialog?.open" role="alert" class="form-error">{{ error }}</p>
-        <div class="settings-footer section-actions"><span role="status" :class="{'save-success':saveSucceeded,'save-failure':saveFailedMessage}">{{ message }}</span><div class="actions"><button type="button" :disabled="restoreDisabled" :title="t('settings.restoreTitle')" @click="reset">{{ t('action.restore') }}</button><button type="button" class="primary" :disabled="saveDisabled" @click="save()">{{ t('action.save') }}</button></div></div>
         </section>
-        <CreationDefaultsSection ref="creationSection" :connected="connected" :path-separator="preferences.pathSeparator"
-          @dirty="creationDirty=$event" @saving="creationSaving=$event" @mutating="emit('mutating')" />
+        <section class="settings-block" aria-labelledby="creation-defaults-heading">
+          <h3 id="creation-defaults-heading">{{ t('settingsPage.creationHeading') }}</h3>
+          <fieldset class="settings-fields" :disabled="!savedCreation">
+            <div class="field">
+              <label for="creation-parent">{{ t('settingsPage.creationParent') }}</label>
+              <div class="editor">
+                <div class="settings-path-editor">
+                  <input id="creation-parent" v-model.trim="creationParent" name="creation-parent" autocomplete="off"
+                    spellcheck="false" :placeholder="t('settingsPage.creationParentDefault')" aria-describedby="creation-parent-help"
+                    :readonly="creationPickerBusy">
+                  <PathPickerButton :current="creationParent || 'instances'" kind="folder" :disabled="creationPickerBusy"
+                    @picking="creationPickerBusy=$event" @failed="pathPickerFailed" @selected="setCreationParent" />
+                </div>
+                <button type="button" :disabled="creationPickerBusy || !creationParent" @click="creationParent=''">
+                  {{ t('settingsPage.creationParentClear') }}
+                </button>
+              </div>
+            </div>
+            <p id="creation-parent-help" class="hint">{{ t('settingsPage.creationParentHelp') }}</p>
+          </fieldset>
+        </section>
+        <OperationButton v-if="(!scan || !savedCreation) && error" :label="t('action.retryRead')" :busy-label="t('activity.loading')"
+          :busy="retryingRead" @click="retrySettings" />
       </template>
       <template v-else-if="tab==='global-java'">
         <h2>{{ t('management.globalJava') }}</h2>
@@ -1502,9 +1545,9 @@ void load()
         </section>
       </AboutPanel>
       <template v-else><h2>{{ t('settings.core') }}</h2><button v-if="instance" type="button" :disabled="!connected" @click="emit('core',instance)">{{ t('settingsPage.openCoreMaintenance') }}</button></template>
-      <p v-if="error && !pickerDialog?.open && tab!=='scan'" role="alert" class="form-error">{{ error }}</p>
+      <p v-if="error && !pickerDialog?.open" role="alert" class="form-error">{{ error }}</p>
     </fieldset></section></OverlayScroll></div>
-  <div v-if="tab!=='cache' && tab!=='scan'" class="settings-footer"><span role="status" :class="{'save-success':saveSucceeded,'save-warning':saveNeedsVerification,'save-failure':saveFailedMessage}">{{ message }}</span><div class="actions"><button :disabled="restoreDisabled" @click="reset" :title="instance?undefined:t('settings.restoreTitle')">{{ instance?t('action.cancelChanges'):t('action.restore') }}</button><button class="primary" :disabled="saveDisabled" @click="save()">{{ tab==='world' ? t('action.saveShort') : t('action.save') }}</button></div></div>
+  <div v-if="tab!=='cache'" class="settings-footer"><span role="status" :class="{'save-success':saveSucceeded,'save-warning':saveNeedsVerification,'save-failure':saveFailedMessage}">{{ message }}</span><div class="actions"><button :disabled="restoreDisabled" @click="reset" :title="instance?undefined:t('settings.restoreTitle')">{{ instance?t('action.cancelChanges'):t('action.restore') }}</button><button class="primary" :disabled="saveDisabled" @click="save()">{{ tab==='world' ? t('action.saveShort') : t('action.save') }}</button></div></div>
   <dialog ref="scopeConfirmDialog" class="scope-confirm" aria-labelledby="scope-confirm-title"
     @cancel.prevent="!saving && scopeConfirmDialog?.close()" @close="scopePlan=undefined">
     <h2 id="scope-confirm-title">{{ t('management.scopeConfirm') }}</h2>
