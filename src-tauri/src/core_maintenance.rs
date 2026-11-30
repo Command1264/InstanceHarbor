@@ -20,7 +20,8 @@ unsafe extern "system" {
 }
 
 /// The step a core update or restore is in, reported to the GUI (#60).
-/// `Downloading` carries the official size when the source states one.
+/// `Downloading` carries the official size when the source states one, else a
+/// trusted `Content-Length` of the response (#157).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "camelCase")]
 pub enum CoreUpdatePhase {

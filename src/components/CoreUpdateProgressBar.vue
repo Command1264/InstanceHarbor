@@ -4,7 +4,7 @@ import { useAppLanguage, type MessageId } from '../i18n'
 import { coreProgressBytes, coreProgressStep, coreProgressValue, type CoreUpdateProgress } from '../core-progress'
 
 // One step of a core update (#60). The bar has a value only while a download
-// with an official size runs; every other step shows an indeterminate bar.
+// with a known size runs (#157); every other step shows an indeterminate bar.
 // `reused` keeps saying that the downloaded core is used after that short step ends.
 const props = defineProps<{ progress?: CoreUpdateProgress | null; fallback: MessageId; prefix?: string; reused?: boolean }>()
 const { locale, t } = useAppLanguage()
