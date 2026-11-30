@@ -16,13 +16,16 @@ const { t } = useAppLanguage()
 const emit = defineEmits<{ retryVersions: []; retryBuild: [] }>()
 const selectedUnavailable = computed(() => !!version.value && !!props.versions?.value
   && !props.versions.value.includes(version.value))
+// Purpur has no release channel; its newest successful build is offered (#144).
+const purpur = computed(() => family.value === 'PURPUR')
 const coldVersions = computed(() => !!props.versions?.pending && props.versions.value === undefined)
 const coldBuild = computed(() => !!props.build?.pending && props.build.value === undefined)
 // The version list and the build line keep their place while the catalog loads, so the
 // dialog does not jump: the select names the read in its first option, the build shows --.
 const buildText = computed(() => {
   if (!version.value || selectedUnavailable.value || coldBuild.value || props.build?.value === undefined) return '--'
-  return props.build.value ? coreBuildText(props.build.value.build) : t('components.createCore.noStableBuild')
+  return props.build.value ? coreBuildText(props.build.value.build)
+    : t(purpur.value ? 'components.createCore.noSuccessfulBuild' : 'components.createCore.noStableBuild')
 })
 function changeFamily(event: Event) {
   version.value = ''
@@ -37,6 +40,7 @@ function changeFamily(event: Event) {
       <option value="">{{ t('components.createCore.localJar') }}</option>
       <option value="PAPER">{{ t('components.createCore.paper') }}</option>
       <option value="FOLIA">{{ t('components.createCore.folia') }}</option>
+      <option value="PURPUR">{{ t('components.createCore.purpur') }}</option>
     </select>
     <template v-if="family">
       <label for="create-core-version">{{ t('components.createCore.minecraftVersion') }}</label>
@@ -53,7 +57,7 @@ function changeFamily(event: Event) {
         <OperationButton :label="t('components.createCore.retryVersions')" :busy-label="t('components.createCore.retryingVersions')" :busy="versions.manual" :disabled="disabled"
           @click="emit('retryVersions')" />
       </div>
-      <p class="catalog-build" :aria-busy="coldBuild || undefined">{{ t('components.createCore.latestBuild') }} <strong>{{ buildText }}</strong></p>
+      <p class="catalog-build" :aria-busy="coldBuild || undefined">{{ t(purpur ? 'components.createCore.latestSuccessfulBuild' : 'components.createCore.latestBuild') }} <strong>{{ buildText }}</strong></p>
       <div v-if="version && !selectedUnavailable && build?.failed" class="catalog-error">
         <p class="form-error" role="status">{{ t('components.createCore.buildFailed') }}</p>
         <OperationButton :label="t('components.createCore.retryBuild')" :busy-label="t('components.createCore.retryingBuild')" :busy="build.manual" :disabled="disabled"

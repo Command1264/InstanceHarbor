@@ -131,6 +131,8 @@ const stateMessageIds: Record<string, MessageId> = {
 export function stateName(state: string) { return Object.hasOwn(stateMessageIds, state) ? tr(stateMessageIds[state]) : state }
 const actionMessageIds: Record<string, MessageId> = {
   create: 'manager.action.create',
+  // The GUI's and the CLI's creation job (#144).
+  'gui-create-confirm': 'manager.action.create',
   import: 'manager.action.import',
   'import-batch': 'manager.action.importBatch',
   start: 'manager.action.start',

@@ -777,13 +777,19 @@ ihctl WORKSPACE save-global-jvm-settings '{"minMib":null,"maxMib":2048,"gc":"g1"
 本機模式只指定核心 JAR，需要的 Mojang JAR 會在核心旁及已知的工作區快取中以 SHA-256 核對。
 資料夾與檔案欄使用各自的 Windows 選取器，預設位置依相鄰欄位決定。
 
-Paper 與 Folia 各自列出官方 Minecraft 正式版本。選版後核對該版本最新的穩定建置。
-確認畫面固定顯示要取得的 Build。確認後會重新核對該 Build 仍在官方穩定清單，
-下載核心與配套 Mojang JAR，驗證 SHA-256 後才登記。無穩定建置時可另選版本。
+Paper、Folia 與 Purpur 各自列出官方 Minecraft 正式版本。Paper 與 Folia 選版後核對該版本最新的穩定建置；
+Purpur 沒有穩定頻道，改用官方 API（`api.purpurmc.org/v2/purpur`）中該版本最新、`result` 為 `SUCCESS` 的建置，
+畫面顯示「最新成功建置」。確認畫面固定顯示要取得的 Build。確認後會重新核對該 Build 仍在官方清單，
+下載核心與配套 Mojang JAR，驗證後才登記：Paper 與 Folia 核對 SHA-256；Purpur 核對官方 MD5，
+與核心更新使用同一份 API 解析與下載核對，下載後算出 SHA-256 並記入登記，之後的核心檢查與共用核心都改用 SHA-256（#144）。
+Purpur 的 API 不提供檔案大小，下載時顯示不定進度條。核心依 SHA-256 存在 `staging/download-<SHA-256>`；
+Purpur 下載前只知道 MD5，所以資料夾內另存 `purpur.md5`；之後建立同一個 build 時依這份紀錄找到資料夾，核對核心的 SHA-256 與 MD5 後直接使用，不再下載。
+這份紀錄只用來找資料夾，核對不符時回報 `CoreDownloadCacheInvalid`。「清除快取」刪除「核心下載暫存」的 `download-<SHA-256>` 時，紀錄隨資料夾一起刪除。
+無可用建置時可另選版本。Spigot 沒有官方下載，仍只能用本機 JAR 建立。
 這個版本若有已核對的初始化對應，會沿用工作區預設。其他版本使用核心預設，保留 loopback、
 指定連接埠、正版驗證及停用 RCON 的基本設定。
 
-開啟 GUI 時會載入 WebView 中最後成功取得的公開版本資料，再查 Paper 與 Folia，
+開啟 GUI 時會載入 WebView 中最後成功取得的公開版本資料，再查 Paper、Folia 與 Purpur，
 每 30 分鐘刷新版本與當前選取的建置。等待時保留同一選擇的快取。當選擇器可見且尚未取得
 結果時，慢速請求才顯示不定進度條。版本快取供顯示，建立時仍須與官方來源核對。
 
@@ -933,6 +939,51 @@ Manager 重開時先核對已進入替換交易的原請求，已取消的項目
 操作紀錄預設隱藏 90 天前已結案資料，
 保留原始紀錄及結果未確認的工作。
 
+### 從 PowerShell 建立伺服器
+
+Agent 與腳本用兩個指令建立伺服器，流程、檢查與工作紀錄都和 GUI 的「建立實例」相同（#144）：
+
+1. `ihctl.exe <workspace> create-preview <draft-json>`：預覽，不寫入任何資料。回覆就是 GUI 確認畫面的內容
+   （`target` 完整目的地、`core`、`javaMajor`、管理資料夾選項與會一起登記的伺服器），另加 `confirmation`。
+2. `ihctl.exe <workspace> create-confirm <request-id> <confirmation-json>`：把預覽回覆的 `confirmation` 原樣傳回，
+   下載核心（官方來源時）並建立。`request-id` 只用小寫英數與連字號。
+
+草稿（`draft-json`）欄位：
+
+| 欄位 | 必填 | 說明 |
+| --- | --- | --- |
+| `name` | 是 | 實例名稱，規則與 GUI 相同 |
+| `port` | 是 | 伺服器連接埠，須未被其他實例登記且目前空閒 |
+| `parent` | 否 | 已存在的上層資料夾（不存在時回報 `ScanDirectoryUnavailable`）；省略時用「新伺服器的預設位置」，未設定時是工作區的 `instances` |
+| `source` | 是 | `{"kind":"official","family":"PAPER"｜"FOLIA"｜"PURPUR","minecraft":"26.3"}`，或 `{"kind":"local","path":"<核心 JAR>"}` |
+| `testAdministrators` | 否 | `true` 或 `false`；省略時依 GUI 的預設（`instances/Agent` 底下不授權） |
+| `managementFolder` | 否 | `{"kind":"parent"}`（預設）、`{"kind":"none"}` 或 `{"kind":"folder","path":"<目的地或其上層>"}` |
+
+- 官方來源省略 `build` 時，預覽填入該版本最新的穩定建置（Purpur 為最新成功建置）與它的 SHA-256（Purpur 為官方 MD5）。
+  也可以自己帶入 `build` 與 `sha256`（Paper、Folia）或 `md5`（Purpur），不是最新建置時回報 `CreationPreviewChanged`。
+- Spigot 沒有官方下載，用 `{"kind":"local"}` 指定已核對的 BuildTools 產物；需要的 Mojang JAR 在核心旁及工作區快取中以 SHA-256 尋找。
+- 官方來源在確認時依核心版本選 Java（「應用程式設定」的全域 Java），找不到相符的 Java 時回報 `AutoJavaUnavailable`。
+- 確認時重新檢查整份預覽。工作區、連接埠或官方建置在預覽後有變動時回報 `CreationPreviewChanged`，重新預覽即可。
+- 用同一個 `request-id` 與相同的 `confirmation` 重送會讀回第一次的結果（`replayed: true`），內容不同則回報 `RequestConflict`。
+  建立中斷時，用同一個指令重送就會續做。GUI 與 CLI 寫入同一種工作紀錄，所以中斷的建立在兩邊都會阻擋同名實例的其他寫入。
+- Agent 測試把 `parent` 指向隔離工作區的 `instances/Agent/<project>`，不要指向 Human 伺服器的資料夾。
+
+下列範例需要 PowerShell 7.3 以上；Windows PowerShell 5.1 傳給原生程式的 JSON 會遺失引號。
+
+```powershell
+$draft = @{
+    name = 'purpur-agent'; port = $port; parent = 'instances/Agent/Lobby'
+    source = @{ kind = 'official'; family = 'PURPUR'; minecraft = '26.3' }
+} | ConvertTo-Json -Compress
+$preview = & $ihctl $workspace create-preview $draft | ConvertFrom-Json
+$preview.target
+$confirmation = $preview.confirmation | ConvertTo-Json -Depth 8 -Compress
+& $ihctl $workspace create-confirm create-purpur-agent $confirmation
+```
+
+舊的依位置傳值版 `ihctl.exe <workspace> create <name> <request-id> <java> <port> <core-jar> [mojang-jar]` 本階段保留，
+供既有驗收腳本使用，之後與 `prepare` 一起由 `create-preview`／`create-confirm` 取代（#144 第二階段）。新腳本請使用上面兩個指令。
+
 ### 從 PowerShell 準備測服
 
 `ihctl.exe <workspace> prepare <managed-id> <request-id> <request-json>` 在已初始化的工作區準備一台測服並保持停止。
@@ -944,7 +995,7 @@ Human 新建核對已登記的名稱及連接埠，並保存在 `instances/Human
 Agent 建立要求獨立指定用途及空閒連接埠，使用 `instances/Agent/<project>/<instance>`。
 `testAdministrators` 可選 `true` 或 `false`：省略時 Human 授予已設定的測試管理員，Agent 不授權。
 授權時依設定的開關寫入 LuckPerms 資料與 `ops.json`，內容與 GUI 建立相同，`prepare.json` 另記錄 `testAdministrators` 人數。
-既有 `create` 及一般匯入保留原入口。
+一般匯入保留原入口。新建伺服器改用下一節的 `create-preview`／`create-confirm`。
 
 使用同一個 `managed-id`、Agent 專案、實例名稱和連接埠，並在 `prepare` 請求加入
 `"replace": true`，可明確重建由 2.0 `prepare` 建立的 Agent 測服。逐台正常停止後才可重建。

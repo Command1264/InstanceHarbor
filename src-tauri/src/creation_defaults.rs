@@ -50,6 +50,11 @@ fn load(root: &Path) -> Result<(Settings, String, bool)> {
     Ok((settings, content_revision::revision(&bytes)?, true))
 }
 
+/// The parent folder a creation uses when the request names none (#144).
+pub(super) fn parent(root: &Path) -> Result<String> {
+    Ok(load(root)?.0.parent.unwrap_or_else(|| "instances".into()))
+}
+
 fn response(settings: &Settings, revision: String) -> Value {
     json!({"parent":settings.parent,"revision":revision})
 }

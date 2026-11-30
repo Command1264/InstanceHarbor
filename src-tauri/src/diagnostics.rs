@@ -489,6 +489,8 @@ pub fn safe_action(action: &str) -> &str {
         | "gui-create-rescope"
         | "gui-create-confirm"
         | "gui-create-recover"
+        | "create-preview"
+        | "create-confirm"
         | "management-folder-preview"
         | "management-folder-save"
         | "preview-scan-policy"
