@@ -120,7 +120,7 @@ fn doctor(root: &Path, name: Option<&str>) -> Result<Value> {
                         match &config.core_profile {
                             Some(core) if core.sha256 == digest => Ok(()),
                             Some(_) => Err("CoreIdentityChanged".into()),
-                            None if verified_core_profile(&jar)?.is_some() => Ok(()),
+                            None if core_maintenance::known_profile(&config, &jar, digest).is_some() => Ok(()),
                             None => Err("CoreIdentityUnverified".into()),
                         }
                     })(),
@@ -258,8 +258,7 @@ fn defaults_diff(root: &Path, name: &str) -> Result<Value> {
         {
             return Err("CoreIdentityChanged".into());
         }
-        let core =
-            core_maintenance::trusted_profile(&config, digest).ok_or("CoreIdentityUnverified")?;
+        let core = core_maintenance::known_profile(&config, &source, digest).ok_or("CoreIdentityUnverified")?;
         let snapshot = policy_settings::diagnostic_snapshot(root, name, &core)?;
         (snapshot, core)
     };

@@ -40,3 +40,12 @@ test('saving world settings with an unverified core uses the same explanation', 
   const manager = read('./manager.ts')
   assert.match(manager, /const worldIssue = worldLiveIssueId\(raw\)\s*\n\s*if \(worldIssue\) return tr\(worldIssue\)/)
 })
+
+// #166: an unlisted core still gets its settings, with a warning in place of the block.
+test('the world tab warns when the core version comes from the JAR itself', () => {
+  const page = read('./SettingsPage.vue')
+  assert.match(page, /<p v-if="world\?\.coreUnverified" class="notice" role="note">\{\{ t\('settingsPage\.worldCoreUnverified'\) \}\}<\/p>/)
+  assert.match(read('./policy-settings.ts'), /coreUnverified\?: boolean/)
+  assert.match(translate('zh-TW', 'settingsPage.worldCoreUnverified'), /未通過內建清單核對/)
+  assert.match(translate('en', 'settingsPage.worldCoreUnverified'), /not in the built-in list/)
+})

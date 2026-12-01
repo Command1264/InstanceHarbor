@@ -129,7 +129,7 @@ pub(super) fn verified(root: &Path, config: &Instance) -> Result<(PathBuf, CoreP
     {
         return Err("CoreIdentityChanged".into());
     }
-    let core = core_maintenance::trusted_profile(config, hash).ok_or("WorldProfileUnverified")?;
+    let core = core_maintenance::known_profile(config, &jar, hash).ok_or("WorldProfileUnverified")?;
     if !matches!(core.family.as_str(), "PAPER" | "FOLIA" | "SPIGOT") {
         return Err("WorldProfileUnverified".into());
     }

@@ -33,6 +33,8 @@ export type InitializationSnapshot = {
 export type WorldSnapshot = {
   revision: string
   profile: PolicyProfile | null
+  // The core is not in the built-in list; its version comes from the JAR (#166).
+  coreUnverified?: boolean
   rows: PolicyRow[]
   pending?: { state: 'Queued' | 'Applying' | 'Conflict'; values: Record<string, string> } | null
   yamlPreflight?: {

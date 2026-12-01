@@ -317,7 +317,7 @@ pub(super) fn console_appearance(root: &Path, name: &str, run: &str) -> Result<(
                     let jar = core_artifact::jar(&directory, &config);
                     no_redirect(&jar).ok()?;
                     let hash = content_revision::file_revision(&jar).ok()?;
-                    core_maintenance::trusted_profile(&config, hash)
+                    core_maintenance::known_profile(&config, &jar, hash)
                 }).as_ref()?;
                 match field {
                     "type" => profile.family.clone(),
