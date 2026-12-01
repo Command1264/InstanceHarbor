@@ -1,4 +1,4 @@
-# InstanceHarbor Windows 1.3.0
+# InstanceHarbor Windows 1.4.0
 
 新候選使用 `packaging/build-product.ps1` 建置並核對內嵌 Vite 資產；`scripts/launch-product.ps1` 只開啟本次已核對的隔離 Agent 工作區。
 
@@ -1053,7 +1053,7 @@ Human 伺服器、一般匯入與無法核對原身分的實例不能重建（`A
 
 #### 舊版 `prepare` 與依位置傳值的 `create`
 
-1.3.0 之後的版本移除 `prepare` 與依位置傳值的 `create`（#144），Human 伺服器也不再需要登記名稱與連接埠。呼叫這兩個指令會回報 `CommandRemoved`。
+1.4.0 移除 `prepare` 與依位置傳值的 `create`（#144），Human 伺服器也不再需要登記名稱與連接埠。呼叫這兩個指令會回報 `CommandRemoved`。
 已由 `prepare` 建立的伺服器與它的 `prepare.json` 照常讀取，也可以用上一節的 `replace` 重建。
 升級前由 `prepare` 開始、尚未完成的重建或設定組建立，以 `ihctl.exe <workspace> create-recover <原請求 ID>` 續做。
 回退到 1.3.0 時，舊版照常讀取新版建立的登記與 `prepare.json`。
