@@ -75,8 +75,11 @@ CI runner 與一般開發機有兩個差異，測試要能同時通過：
    產生**正式授權檔**（ARM64 的 Cargo 依賴與 x64 不同，所以各自產生）。
 5. 執行 `packaging/verify-ci-package.ps1 -NoticeDirectory <授權檔資料夾> -Install`：建置、檢查、靜默安裝與解除安裝。
 6. 把 ZIP 與 Setup 上傳成 artifact `InstanceHarbor-windows-<架構>`（保留 30 天），檔案大小與 SHA-256 寫在執行摘要。
+7. 把這次建置的 `InstanceHarbor.exe`、`ihctl.exe` 與 PDB 上傳成 artifact `InstanceHarbor-windows-<架構>-symbols`（保留 7 天）。
+   上傳前 `verify-ci-package.ps1` 核對索引中兩個執行檔的 SHA-256 與 ZIP 內的相同。見「PDB 保存位置」。
 
 它不打 tag、不建 Release、不簽章。維護者下載兩個 artifact，核對執行摘要的 SHA-256，再把四個檔案附到 GitHub Release。
+同時在 7 天內執行 `packaging/save-ci-symbols.ps1 -Run <執行 ID>`，把兩個架構的 PDB 存到本機（PDB artifact 不附到 Release）。
 ARM64 安裝包仍要在 ARM64 實機上啟動伺服器驗收，runner 只做靜默安裝。
 
 ### clippy 基線
@@ -295,8 +298,9 @@ cdbX64 -pv -p $manager -y "srv*$symbols" -c ".lines -e; .reload /f ihctl.exe; ~*
 
 ### PDB 保存位置
 
-PDB 含本機建置路徑，**只留在建置的電腦**：不 commit、不上傳 GitHub、不放進 ZIP 或 Setup
-（`packaging/pack-windows.ps1` 只收列出的檔名，不會帶入 PDB）。
+PDB 是執行檔的除錯對照表：記錄機器碼位址對應的函式、原始檔與行號。執行不需要它，只在讀取堆疊時使用；
+沒有相符的 PDB，堆疊只顯示 `ihctl+0x...` 位移。PDB 不 commit、不放進 ZIP 或 Setup、不附到 GitHub Release
+（`packaging/pack-windows.ps1` 只收列出的檔名，也拒絕 `.pdb`）。本機建置的 PDB 含本機路徑，只留在建置的電腦。
 
 - `packaging/build-product.ps1 -Release` 建置後呼叫 `packaging/save-release-symbols.ps1`，把 `InstanceHarbor.exe`、`ihctl.exe`
   與對應的 PDB 複製到符號資料夾，採 Windows 符號伺服器的目錄結構（`ihctl.pdb/<GUID><Age>/ihctl.pdb`、
@@ -319,7 +323,20 @@ PDB 含本機建置路徑，**只留在建置的電腦**：不 commit、不上�
 - `packaging/verify-no-local-paths.ps1 -Binary <exe>...` 以 ASCII 與 UTF-16LE 搜尋執行檔，找到含磁碟代號的 `.pdb` 路徑、checkout
   （repository、主 checkout 或任何 worktree）、使用者資料夾、`CARGO_HOME`、`RUSTUP_HOME` 或 rustc sysroot 時失敗。
   `packaging/build-product.ps1 -Release`／`-Development` 建置後與 `packaging/pack-windows.ps1` 封裝前都會執行；`packaging/pack-windows.ps1` 也拒絕任何 `.pdb`。
-- 已發布的舊版（1.1.0 及更早）沒有保存 PDB，只能讀到 Windows 模組的函式名稱。
+- **發行檔的 PDB 來自 CI**（#118）。1.2.0 起的發行檔由 `release-packages.yml` 在 runner 上建置；本機以 `-Release` 重建的 PDB
+  與發布的執行檔不相符（`cdb` 依執行檔內的 GUID 比對），不能代用。所以 workflow 把 runner 上的符號資料夾上傳成
+  `InstanceHarbor-windows-<架構>-symbols`，保留 7 天。這些 PDB 在 runner 上建置，不含維護者電腦的路徑。
+  本專案原始碼公開，PDB 中的函式名稱與行號不會多透露什麼，但仍不附到 Release，下載後只存在本機。
+- 發版時，在下載安裝包的同一天執行（需要已登入的 `gh`）：
+
+  ```powershell
+  ./packaging/save-ci-symbols.ps1 -Run <release-packages 的執行 ID>
+  ```
+
+  執行 ID 是該次執行網址 `.../actions/runs/<ID>` 的數字。腳本下載兩個架構的 PDB artifact 到暫存資料夾，交給
+  `save-release-symbols.ps1 -Store` 匯入符號資料夾，再刪除暫存資料夾。匯入前逐一核對：執行檔的 SHA-256 與索引相同、
+  它放在自己 PDB 鍵值的位置、PDB 的 SHA-256 與索引相同；任何一項不符就失敗，不複製任何檔案。同一次建置重複匯入不會重複寫索引。
+- 已發布的 1.4.0 及更早的版本都沒有保存 PDB（1.2.0–1.4.0 的 artifact 只有安裝包），只能讀到 Windows 模組的函式名稱。
 
 ### 稽核結果
 
@@ -331,6 +348,19 @@ PDB 含本機建置路徑，**只留在建置的電腦**：不 commit、不上�
 - GUI 背景讀取清單時，上一次還沒完成就略過這一次，不再排在後面立刻執行。
 - 核心預先下載的來源檢查失敗後 30 秒再試，不再每 3 秒重試。
 - GUI 登記失敗時拉長間隔（見「系統匣」）。
+- 1.4.0 之後的複查：GUI 關閉時，Manager 主執行緒每秒一次的「延後設定與世界指令」後備檢查，會對每台伺服器讀取登記、
+  管理範圍與狀態。每台約 6 ms（多數花在路徑驗證），16 台停止中的伺服器就讓 Manager 維持約 5% 的 CPU。
+  現在先檢查這台伺服器有沒有延後設定檔（`deferred-settings/`）、世界指令佇列或世界指令紀錄（`history/`），
+  三者都不存在時略過；存在或無法確認時照舊完整檢查。正常停止與下次啟動前的套用流程沒有改變。
+
+  | 開發版，16 台伺服器（其中 0 或 2 台執行中） | 修正前 | 修正後 |
+  |---|---|---|
+  | GUI 關閉 | 4.6–5.1%（主執行緒 3.7–4.3%），約 220 次讀取／秒 | 1.5–2.2%（主執行緒 0.7–1.4%），約 80 次讀取／秒 |
+  | GUI 開著 | 6.9–8.6% | 4.5–5.6% |
+
+  剩下的主執行緒負載主要是每秒一次的自動重啟檢查（讀取每台的登記，16 台約 9 ms）。
+  另外以 pipe 用戶端送出半個要求或不送就被強制結束（10 次）、GUI 在啟動後 0.3／0.7／1.5／4／6 秒被結束，
+  修正前後都沒有空轉，之後清單照常讀取。
 
 ## 視窗開啟大小
 

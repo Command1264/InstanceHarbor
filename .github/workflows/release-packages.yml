@@ -156,6 +156,7 @@ jobs:
           } | Tee-Object -Variable summary | Write-Host
           "### ${{ matrix.name }}`n``````n$($summary -join "`n")`n``````" >> $env:GITHUB_STEP_SUMMARY
           "IH_CI_RELEASE_FILES=$files" >> $env:GITHUB_ENV
+          "IH_CI_SYMBOLS=$($result.symbols)" >> $env:GITHUB_ENV
 
       - name: Keep the release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -165,3 +166,15 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+
+      # The PDBs of exactly these executables, so a stack of a released Manager can be read
+      # (#118). Built on the runner, they hold no path of the maintainer's computer. Kept
+      # briefly; the maintainer moves them to the local
+      # symbol folder with packaging/save-ci-symbols.ps1. Never attached to a release.
+      - name: Keep the PDBs for a few days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: InstanceHarbor-windows-${{ matrix.arch }}-symbols
+          path: ${{ env.IH_CI_SYMBOLS }}
+          if-no-files-found: error
+          retention-days: 7
