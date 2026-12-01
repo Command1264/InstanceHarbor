@@ -4,6 +4,7 @@ import type { SelectionColorPreference } from './theme'
 import type { ConsoleChoice } from './console-tier.ts'
 import { javaStartErrorId } from './java-start-error.ts'
 import { jvmErrorText } from './jvm-inheritance.ts'
+import { worldLiveIssueId } from './world-live-issue.ts'
 import type { CoreUpdateProgress } from './core-progress.ts'
 import type { RegistryIssue, StateIssue } from './registry-issues.ts'
 export { consoleFallbackReason, consoleSummary, type ConsoleChoice, type ConsolePlan } from './console-tier.ts'
@@ -205,6 +206,8 @@ export function errorText(error: unknown) {
   if (raw.includes('DeleteServerRecycleFailed')) return tr('manager.error.deleteServerRecycleFailed')
   if (raw.includes('ServerPortRegistryMismatch')) return tr('manager.error.serverPortRegistryMismatch')
   if (raw.includes('InstanceMustBeStopped')) return tr('manager.error.instanceMustBeStopped')
+  const worldIssue = worldLiveIssueId(raw)
+  if (worldIssue) return tr(worldIssue)
   if (raw.includes('WorldGenerationOnly')) return tr('manager.error.worldGenerationOnly')
   if (raw.includes('WorldSettingsReadbackMismatch')) return tr('manager.error.worldSettingsReadbackMismatch')
   if (raw.includes('SettingsConflict')) return tr('manager.error.settingsConflict')
