@@ -519,7 +519,7 @@ fn journal_directory(root: &Path, name: &str) -> Result<PathBuf> {
     if !instance_name(name) {
         return Err("WorldRunUnavailable".into());
     }
-    Ok(child_directory(root, "history")?.join(format!("world-live-{name}")))
+    Ok(child_directory(root, "history")?.join(journal_name(name)))
 }
 
 fn optional_receipt(path: &Path) -> Result<Option<Journal>> {
@@ -678,6 +678,18 @@ pub(super) fn recover_saved(root: &Path, name: &str) -> Result<()> {
 
 pub(super) fn recover_pending_rules(root: &Path, name: &str) -> Result<bool> {
     queued::recover_live_rules(root, name)
+}
+
+/// A cheap hint for the Manager's sweep (#118): false only when this server has neither
+/// queued world edits nor a world command journal, so `has_queued` and
+/// `recover_pending_rules` would find nothing. Any other answer means "look".
+pub(super) fn may_have_work(root: &Path, name: &str) -> bool {
+    let history = root.join("history");
+    may_exist(&history.join(queued::file_name(name))) || may_exist(&history.join(journal_name(name)))
+}
+
+fn journal_name(name: &str) -> String {
+    format!("world-live-{name}")
 }
 
 pub(super) fn has_queued(root: &Path, name: &str) -> Result<bool> {

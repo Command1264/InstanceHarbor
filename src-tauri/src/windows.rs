@@ -622,6 +622,12 @@ fn child_directory(parent: &Path, name: &str) -> Result<PathBuf> {
     Ok(resolved)
 }
 
+/// False only when `path` is certainly absent. For skipping work cheaply: the caller
+/// still verifies the path before reading it when this returns true.
+fn may_exist(path: &Path) -> bool {
+    !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
 fn no_redirect(path: &Path) -> Result<()> {
     let resolved = fs::canonicalize(path).map_err(fail)?;
     if resolved != path {

@@ -67,7 +67,11 @@ fn entry(root: &Path, name: &str) -> Result<PathBuf> {
     if !instance_name(name) {
         return Err("InvalidWorldRequest".into());
     }
-    Ok(child_directory(root, "history")?.join(format!("queued-world-{name}.json")))
+    Ok(child_directory(root, "history")?.join(file_name(name)))
+}
+
+pub(super) fn file_name(name: &str) -> String {
+    format!("queued-world-{name}.json")
 }
 
 fn read_bounded<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {

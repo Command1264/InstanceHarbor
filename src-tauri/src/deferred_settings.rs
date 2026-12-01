@@ -16,7 +16,7 @@ fn path(root: &Path, kind: &str, name: &str, create: bool) -> Result<Option<Path
     if !matches!(kind, "instance" | "world") || !instance_name(name) {
         return Err("InvalidDeferredSettingsTarget".into());
     }
-    Ok(directory(root, create)?.map(|folder| folder.join(format!("{kind}-{name}.json"))))
+    Ok(directory(root, create)?.map(|folder| folder.join(file_name(kind, name))))
 }
 
 pub(super) fn load<T: DeserializeOwned>(root: &Path, kind: &str, name: &str) -> Result<Option<T>> {
@@ -43,6 +43,19 @@ pub(super) fn clear(root: &Path, kind: &str, name: &str) -> Result<()> {
         fs::remove_file(&path).map_err(|error| file_error("clear-deferred-settings", &path, error))?;
     }
     Ok(())
+}
+
+/// A cheap hint for the Manager's sweep (#118): false only when neither file can exist.
+/// Unlike `has_pending`, it does not verify the folder; any other answer means "look".
+pub(super) fn may_have_pending(root: &Path, name: &str) -> bool {
+    let folder = root.join("deferred-settings");
+    ["instance", "world"]
+        .iter()
+        .any(|kind| may_exist(&folder.join(file_name(kind, name))))
+}
+
+fn file_name(kind: &str, name: &str) -> String {
+    format!("{kind}-{name}.json")
 }
 
 pub(super) fn has_pending(root: &Path, name: &str) -> Result<bool> {
