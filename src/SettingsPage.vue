@@ -1458,6 +1458,7 @@ void load()
       <template v-else-if="tab==='world'">
         <h2>{{ t('settings.world') }}</h2>
         <p class="hint">{{ world?.profile ? coreFamilyName(world.profile.family) + ' ' + world.profile.version : t('settingsPage.worldProfilePending') }}</p>
+        <p v-if="world?.coreUnverified" class="notice" role="note">{{ t('settingsPage.worldCoreUnverified') }}</p>
         <p class="notice">{{ t('settingsPage.worldApplyNotice') }}</p>
         <template v-if="world">
           <p v-if="world.pending" class="hint" role="status">{{ world.pending.state === 'Conflict' ? t('settingsPage.pendingConflict') : t('settingsPage.pendingKept') }}</p>

@@ -212,7 +212,7 @@ fn initialization_response(settings: &Value, profile: Profile) -> Result<Value> 
 }
 
 fn profile_json(profile: Profile) -> Value {
-    json!({"family":profile.family,"version":profile.version})
+    json!({"family":profile.family,"version":profile.version.to_string()})
 }
 
 fn request_revision(request: &Map<String, Value>) -> Result<&str> {
@@ -413,8 +413,7 @@ fn creation_properties(settings: &Value, port: u16, profile: Profile) -> Result<
                 encode_settings_value(field, &value, profile)?
             )),
             Binding::WorldType => {
-                let namespaced =
-                    profile.current_storage() || matches!(profile.version, "1.20.6" | "1.21.8");
+                let namespaced = profile.namespaced_level_type();
                 let level_type = match (value.as_str(), namespaced) {
                     ("Flat", true) => "minecraft:flat",
                     ("Flat", false) => "FLAT",
@@ -700,6 +699,8 @@ struct WorldSnapshot {
     properties: BTreeMap<String, Vec<Property>>,
     profile: Option<Profile>,
     core_sha256: Option<String>,
+    /// The core is not in the built-in list; its version comes from the JAR.
+    core_unverified: bool,
     revision: String,
     distance_overrides: BTreeSet<&'static str>,
     nether: Option<YamlSetting>,
@@ -740,11 +741,7 @@ impl WorldSnapshot {
                     Some(core.clone())
                 } else {
                     let digest = content_revision::file_revision(&jar)?;
-                    match instance.core_profile.as_ref() {
-                        Some(saved) if saved.sha256 == digest => Some(saved.clone()),
-                        Some(_) => None,
-                        None => pinned_core_profile(digest),
-                    }
+                    core_maintenance::known_profile(&instance, &jar, digest)
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound && diagnostic_core.is_some() => {
@@ -783,6 +780,7 @@ impl WorldSnapshot {
             .as_ref()
             .map(|yaml| content_revision::revision(yaml.text.as_bytes()))
             .transpose()?;
+        let core_unverified = verified.as_ref().is_some_and(|profile| profile.unverified);
         let core_sha256 = verified.map(|profile| profile.sha256);
         let binding = json!([
             name,
@@ -799,6 +797,7 @@ impl WorldSnapshot {
             properties,
             profile,
             core_sha256,
+            core_unverified,
             revision,
             distance_overrides,
             nether,
@@ -892,7 +891,8 @@ impl WorldSnapshot {
             })
             .collect();
         json!({"revision":self.revision,"values":values,"rows":rows,
-            "profile":self.profile.map(profile_json),"capabilities":{"gamerules":"unavailable"}})
+            "profile":self.profile.map(profile_json),"coreUnverified":self.core_unverified,
+            "capabilities":{"gamerules":"unavailable"}})
     }
 
     fn plan(&self, input: &str) -> Result<(Option<FilePatch<'_>>, Vec<Value>, String)> {
@@ -1424,6 +1424,7 @@ mod tests {
             properties: properties(text).unwrap(),
             profile,
             core_sha256: None,
+            core_unverified: false,
             revision: "fixture".into(),
             distance_overrides: BTreeSet::new(),
             nether: None,
@@ -1519,7 +1520,7 @@ mod tests {
             field("initialTime").unwrap().gate(paper, true).0,
             "unverified"
         );
-        assert!(Profile::resolve("PAPER", "999.0").is_err());
+        assert!(Profile::resolve("PAPER", "26.3-pre1").is_err());
     }
 
     #[test]

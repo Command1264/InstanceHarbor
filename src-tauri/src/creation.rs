@@ -1424,7 +1424,8 @@ mod tests {
             family: "FOLIA".into(), minecraft: "26.3".into(), build: "26".into(), sha256: Some(hash), md5: None,
         });
         let inspected = inspect_source(root, &draft, false).unwrap();
-        assert_eq!(report(&inspected)["initializationDefaults"], false);
+        // Any release of a known family gets the defaults since #166, not only listed versions.
+        assert_eq!(report(&inspected)["initializationDefaults"], true);
         assert!(!inspected.target.exists());
         let phases = std::cell::RefCell::new(Vec::new());
         let raw = json!({"draft":draft,"revision":"stale"}).to_string();

@@ -383,6 +383,29 @@ pub(super) fn trusted_profile(config: &Instance, sha256: String) -> Option<CoreP
     })
 }
 
+/// The family and Minecraft version of this exact core file for everything
+/// except core updates (#166): the built-in list, the registered profile of
+/// this file even when it was accepted unverified, or else what the JAR states
+/// about itself. A registered profile of another file means the core changed,
+/// which callers report as `CoreIdentityChanged`.
+pub(super) fn known_profile(config: &Instance, jar: &Path, sha256: String) -> Option<CoreProfile> {
+    if let Some(profile) = trusted_profile(config, sha256.clone()) {
+        return Some(profile);
+    }
+    match config.core_profile.as_ref() {
+        Some(saved) if saved.sha256 == sha256 => Some(saved.clone()),
+        Some(_) => None,
+        None => core_artifact::claim(jar).map(|claim| CoreProfile {
+            family: claim.family,
+            minecraft: claim.minecraft,
+            build: String::new(),
+            sha256,
+            unverified: true,
+            java: claim.java,
+        }),
+    }
+}
+
 /// A Purpur core that may be updated although it is not verified (#41): the
 /// registered Purpur profile of this exact JAR, or else what the JAR states
 /// about itself. Its build is confirmed by the official MD5 before an update.
@@ -1769,5 +1792,29 @@ mod tests {
         assert!(state["installed"].is_null());
         assert_eq!(state["identified"], json!({"family":"Folia","minecraft":"26.3","build":"28"}));
         assert_eq!((&state["canWrite"], &state["reason"]), (&json!(false), &json!("CoreProfileUnverified")));
+    }
+
+    // #166: everything except core updates uses the version the core states,
+    // even when it is not in the built-in list.
+    #[test]
+    fn known_profile_accepts_an_unlisted_core_but_not_a_changed_one() {
+        let fixture = Fixture::new();
+        let mut target = fixture.workspace();
+        let jar = target.directory.join("server.jar");
+        core_artifact::tests::jar_with(&jar, &[("META-INF/versions.list", b"0c45 *spigot-26.3-R0.1-SNAPSHOT.jar\n")]);
+        let sha = content_revision::file_revision(&jar).unwrap();
+        // Nothing registered: the JAR's own statement, marked unverified.
+        target.config.core_profile = None;
+        let stated = known_profile(&target.config, &jar, sha.clone()).unwrap();
+        assert_eq!((stated.family.as_str(), stated.minecraft.as_str(), stated.unverified), ("SPIGOT", "26.3", true));
+        assert!(trusted_profile(&target.config, sha.clone()).is_none(), "core updates still need a verified core");
+        // A registered unverified profile of this exact file is used as is.
+        let registered = CoreProfile { family: "SPIGOT".into(), minecraft: "26.3".into(), build: String::new(),
+            sha256: sha.clone(), unverified: true, java: Some(25) };
+        target.config.core_profile = Some(registered.clone());
+        assert_eq!(known_profile(&target.config, &jar, sha.clone()).unwrap().java, Some(25));
+        // A profile registered for another file means the core changed.
+        target.config.core_profile = Some(CoreProfile { sha256: "0".repeat(64), ..registered });
+        assert!(known_profile(&target.config, &jar, sha).is_none());
     }
 }

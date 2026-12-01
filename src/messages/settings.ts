@@ -59,6 +59,7 @@ export const settingsMessages = {
   'settingsPage.jvmFlags': ['JVM 旗標', 'JVM flags'],
   'settingsPage.jvmFlagsHelp': ['每行一個旗標，可用 ActiveProcessorCount、ParallelGCThreads、ConcGCThreads、MaxGCPauseMillis、InitiatingHeapOccupancyPercent、G1ReservePercent。例如 -XX:MaxGCPauseMillis=100。', 'Enter one flag per line. Available flags: ActiveProcessorCount, ParallelGCThreads, ConcGCThreads, MaxGCPauseMillis, InitiatingHeapOccupancyPercent, G1ReservePercent. For example, -XX:MaxGCPauseMillis=100.'],
   'settingsPage.initProfile': ['核心與 Minecraft 版本', 'Core and Minecraft version'],
+  'settingsPage.worldCoreUnverified': ['核心未通過內建清單核對，版本取自 JAR 本身的標示。設定可以照常使用，但核心更新可能無法使用。', 'The core is not in the built-in list, so its version comes from what the JAR states. Settings work as usual, but core updates may be unavailable.'],
   'settingsPage.worldProfilePending': ['核心與 Minecraft 版本待核對', 'Core and Minecraft version not verified'],
   'settingsPage.worldApplyNotice': ['設定檔變更在正常停止後套用；遊戲規則即時套用。', 'File changes apply after a graceful stop. Game rules apply immediately.'],
   'settingsPage.yamlPreflightTitle': ['啟動前 YAML 核對', 'YAML check before start'],
