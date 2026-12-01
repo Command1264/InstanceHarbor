@@ -249,6 +249,11 @@ pub(super) fn quit(root: &Path) -> Result<bool> {
     }
 }
 
+/// Windows refused to start the viewer, typically antivirus or an AppLocker policy.
+fn launch_failed(error: String) -> String {
+    format!("ConsoleViewerLaunchFailed ({error})")
+}
+
 pub(super) fn open(root: &Path, name: &str, run: &str) -> Result<Value> {
     native_console::call(root, name, run, native_console::Request::Probe)?;
     let (title, language) = match presentation::console_appearance(root, name, run) {
@@ -299,7 +304,7 @@ pub(super) fn open(root: &Path, name: &str, run: &str) -> Result<Value> {
             }
             Err(error) if error == "ManagerPipeUnavailable" => {
                 if Instant::now() >= next_launch {
-                    launch_detached(&gui, root, "native-console")?;
+                    launch_detached(&gui, root, "native-console").map_err(launch_failed)?;
                     next_launch = Instant::now() + Duration::from_secs(2);
                 }
             }
@@ -346,6 +351,18 @@ mod tests {
         assert_eq!(tabs.open(tab("run-1")), Ok(false), "queued, window not up yet");
         assert_eq!(tabs.take_pending().len(), 1, "the page's first poll takes the queued tab");
         assert_eq!(tabs.open(tab("run-2")), Ok(true));
+    }
+
+    #[test]
+    fn a_viewer_that_windows_refuses_to_start_is_reported_with_its_own_code() {
+        // Antivirus or AppLocker can refuse CreateProcess; the GUI translates the code and
+        // the Windows detail stays for the report.
+        assert_eq!(
+            launch_failed("Access is denied. (os error 5)".into()),
+            "ConsoleViewerLaunchFailed (Access is denied. (os error 5))"
+        );
+        let source = include_str!("console_viewer.rs");
+        assert!(source.contains(r#"launch_detached(&gui, root, "native-console").map_err(launch_failed)?;"#));
     }
 
     #[test]

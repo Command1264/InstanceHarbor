@@ -213,6 +213,10 @@ repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.h
   後台建立視窗失敗，或啟動 20 秒內頁面沒有取過分頁時，寫入 GUI 診斷紀錄 `console-viewer-start-failed`
   （`error.code` 例如 `WebView2EnvironmentFailed`、`ConsoleViewerStartupDeadline`）並結束程序，下次「開啟後台」會重新啟動後台。
   過去 Tauri setup 的錯誤要等下一則視窗訊息才會讓程序結束，沒有視窗的後台收不到訊息，會一直留著並對每次 `console-open` 回報成功。
+  就緒之後，後台監看自己 WebView2 的 `ProcessFailed`：瀏覽器程序結束、頁面的 renderer 結束或停止回應時（`webview_start::page_lost`），
+  寫入 `console-viewer-page-lost`（`kind`、`reason`、`exitCode`）並結束程序，下次「開啟後台」重新啟動後台；伺服器留在 Host 繼續執行。
+  WebView2 會自行重啟的 GPU、utility 等程序不算。Windows 拒絕啟動後台程式（防毒軟體、AppLocker 等）時，
+  `console-open` 回報 `ConsoleViewerLaunchFailed (<Windows 錯誤>)`，GUI 顯示對應說明。
 - 結束看門狗：主視窗關閉後，GUI 暫停向 Manager 登記，避免重新啟動使用者剛結束的 Manager。
   10 秒後程序仍在、且已沒有任何可見視窗時，記錄 `gui-exit-watchdog` 並直接結束程序；仍有可見視窗代表關閉被取消，看門狗解除。
   開發版可設定環境變數 `IH_DEV_HANG_ON_EXIT=1` 啟動 GUI，讓程序在結束時卡住，用來驗證看門狗。

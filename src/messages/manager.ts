@@ -22,6 +22,7 @@ export const managerMessages = {
   'manager.error.managerBusy': ['管理服務正在處理其他操作，請稍後重試。', 'The management service is handling another operation. Try again later.'],
   'manager.error.consoleViewerStarting': ['後台視窗仍在啟動，出現後會自動顯示這台伺服器。若沒有出現，請再按一次「開啟後台」；一直沒有出現時，請保留 GUI 診斷紀錄並回報。', 'The console window is still starting and shows this server when it appears. If it does not appear, select Open console again; if it never appears, keep the GUI diagnostic log and report it.'],
   'manager.error.consoleViewerUnavailable': ['後台視窗無法顯示。請再按一次「開啟後台」；若仍失敗，請保留 GUI 診斷紀錄並回報。', 'The console window could not be shown. Select Open console again; if it still fails, keep the GUI diagnostic log and report it.'],
+  'manager.error.consoleViewerLaunchFailed': ['Windows 拒絕啟動後台程式，可能被防毒軟體或系統政策（例如 AppLocker）擋下。請查看防毒軟體的攔截紀錄，允許 InstanceHarbor 後再按一次「開啟後台」。', 'Windows refused to start the console program; antivirus software or a system policy (such as AppLocker) may have blocked it. Check your antivirus block history, allow InstanceHarbor, then select Open console again.'],
   'manager.error.stopTimeout': ['停止結果尚未確認。請核對工作階段後再試。', 'The stop result is unconfirmed. Check the session and try again.'],
   'manager.error.instanceMustBeStopped': ['請先正常停止伺服器，再修改設定。', 'Stop the server normally before changing settings.'],
   'manager.error.worldGenerationOnly': ['世界生成設定只能在建立新世界時套用。', 'World generation settings apply only when a new world is created.'],

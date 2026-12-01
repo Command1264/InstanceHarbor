@@ -466,6 +466,23 @@ fn viewer_start_failed(error: &str) -> ! {
     std::process::exit(1);
 }
 
+/// The viewer's WebView2 browser or page renderer ended or hung after the window came up.
+/// The viewer would still count as ready and report opened tabs nobody can see, so it ends;
+/// the next `console-open` starts a new one. Servers keep running in their Hosts.
+#[cfg(windows)]
+fn viewer_page_lost(kind: i32, reason: Option<i32>, exit: Option<i32>) -> ! {
+    eprintln!("InstanceHarbor server console lost its page (WebView2 failure kind {kind})");
+    if let Ok(log) = diagnostics::global() {
+        diagnostic_write(log.record(json!({
+            "type":"console-viewer-page-lost",
+            "kind":kind,
+            "reason":reason,
+            "exitCode":exit,
+        })));
+    }
+    std::process::exit(1);
+}
+
 #[cfg(windows)]
 fn run_console(workspace: &str) -> Result<(), String> {
     desktop_channel::validate_workspace(std::path::Path::new(workspace), false)?;
@@ -531,6 +548,19 @@ fn run_console(workspace: &str) -> Result<(), String> {
             }
             .build()
             .unwrap_or_else(|error| viewer_start_failed(&error.to_string()));
+            let watched = window.with_webview(|webview| {
+                let watching = webview_start::on_process_failed(&webview, |kind, reason, exit| {
+                    if webview_start::page_lost(kind) {
+                        viewer_page_lost(kind, reason, exit);
+                    }
+                });
+                if let Err(error) = watching {
+                    eprintln!("Could not watch the console's WebView2 processes: {error}");
+                }
+            });
+            if let Err(error) = watched {
+                eprintln!("Could not watch the console's WebView2 processes: {error}");
+            }
             if let Err(error) =
                 window_placement::fit_window(&window, CONSOLE_SIZE, CONSOLE_MIN_SIZE)
             {
@@ -984,6 +1014,16 @@ mod console_viewer_exit_tests {
         assert!(console.contains("viewer_start_failed("));
         assert!(!console.contains(".build()?;"), "window errors end the viewer, not setup");
         assert!(console.contains("viewer.startup_deadline()"));
+    }
+
+    #[test]
+    fn a_viewer_whose_page_is_lost_later_ends_instead_of_answering_without_it() {
+        // Once shown, a viewer counts as ready; a WebView2 failure afterwards would leave
+        // console-open reporting a window that shows nothing.
+        let console = body(&source(), "fn run_console(");
+        assert!(console.contains("webview_start::on_process_failed("));
+        assert!(console.contains("webview_start::page_lost(kind)"));
+        assert!(console.contains("viewer_page_lost(kind, reason, exit)"));
     }
 
     #[test]

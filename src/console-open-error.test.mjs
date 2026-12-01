@@ -6,7 +6,14 @@ import { consoleOpenErrorId } from './console-open-error.ts'
 test('a console window that did not come up maps to its own message', () => {
   assert.equal(consoleOpenErrorId('ConsoleViewerStarting'), 'manager.error.consoleViewerStarting')
   assert.equal(consoleOpenErrorId('ConsoleViewerUnavailable'), 'manager.error.consoleViewerUnavailable')
+  assert.equal(consoleOpenErrorId('ConsoleViewerLaunchFailed (Access is denied. (os error 5))'),
+    'manager.error.consoleViewerLaunchFailed')
   assert.equal(consoleOpenErrorId('ConsoleTabLimit'), undefined)
+})
+
+test('a console program that Windows refused to start names antivirus and policy', () => {
+  assert.match(translate('zh-TW', 'manager.error.consoleViewerLaunchFailed'), /防毒/)
+  assert.match(translate('en', 'manager.error.consoleViewerLaunchFailed'), /antivirus/)
 })
 
 test('the console window messages tell the user what to do in both languages', () => {

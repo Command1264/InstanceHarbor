@@ -150,33 +150,49 @@ pub fn environment(
     }
 }
 
+/// Whether a ProcessFailed kind takes the page with it: the browser process exited, or the
+/// page's renderer exited or stopped responding. WebView2 restarts the other processes,
+/// and a frame's renderer is not the page.
+pub fn page_lost(kind: i32) -> bool {
+    matches!(kind, 0..=2)
+}
+
+/// Calls `failed(kind, reason, exit code)` on each ProcessFailed of this WebView2.
+pub fn on_process_failed(
+    webview: &tauri::webview::PlatformWebview,
+    failed: impl Fn(i32, Option<i32>, Option<i32>) + 'static,
+) -> windows_core::Result<()> {
+    let core = unsafe { webview.controller().CoreWebView2()? };
+    let handler = ProcessFailedEventHandler::create(Box::new(move |_, arguments| {
+        let Some(arguments) = arguments else {
+            return Ok(());
+        };
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        unsafe { arguments.ProcessFailedKind(&mut kind)? };
+        let (mut reason, mut exit) = (None, None);
+        if let Ok(details) = arguments.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+            let mut value = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
+            let mut code = 0;
+            if unsafe { details.Reason(&mut value) }.is_ok() {
+                reason = Some(value.0);
+            }
+            if unsafe { details.ExitCode(&mut code) }.is_ok() {
+                exit = Some(code);
+            }
+        }
+        failed(kind.0, reason, exit);
+        Ok(())
+    }));
+    let mut token = 0i64;
+    unsafe { core.add_ProcessFailed(&handler, &mut token) }
+}
+
 /// Records ProcessFailed for the main window's WebView2. With `Simulate::Exit`, also
 /// ends the browser process once, to show what that looks like.
 pub fn watch(webview: tauri::webview::PlatformWebview, simulate: Option<Simulate>) {
     let result = (|| -> windows_core::Result<()> {
+        on_process_failed(&webview, webview_events::process_failed)?;
         let core = unsafe { webview.controller().CoreWebView2()? };
-        let handler = ProcessFailedEventHandler::create(Box::new(|_, arguments| {
-            let Some(arguments) = arguments else {
-                return Ok(());
-            };
-            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-            unsafe { arguments.ProcessFailedKind(&mut kind)? };
-            let (mut reason, mut exit) = (None, None);
-            if let Ok(details) = arguments.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
-                let mut value = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
-                let mut code = 0;
-                if unsafe { details.Reason(&mut value) }.is_ok() {
-                    reason = Some(value.0);
-                }
-                if unsafe { details.ExitCode(&mut code) }.is_ok() {
-                    exit = Some(code);
-                }
-            }
-            webview_events::process_failed(kind.0, reason, exit);
-            Ok(())
-        }));
-        let mut token = 0i64;
-        unsafe { core.add_ProcessFailed(&handler, &mut token)? };
         if simulate == Some(Simulate::Exit) {
             let mut browser = 0u32;
             unsafe { core.BrowserProcessId(&mut browser)? };
@@ -231,7 +247,20 @@ pub fn suspend(webview: tauri::webview::PlatformWebview, suspend: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::BROWSER_ARGUMENTS;
+    use super::{page_lost, BROWSER_ARGUMENTS};
+
+    #[test]
+    fn only_failures_that_take_the_page_with_them_count_as_lost() {
+        // Browser exited, renderer exited, renderer unresponsive: the page no longer runs.
+        for kind in [0, 1, 2] {
+            assert!(page_lost(kind), "kind {kind}");
+        }
+        // WebView2 restarts GPU, utility and helper processes itself; an iframe's renderer
+        // is not the page.
+        for kind in [3, 4, 5, 6, 7, 8, 9] {
+            assert!(!page_lost(kind), "kind {kind}");
+        }
+    }
 
     #[test]
     fn browser_arguments_are_what_wry_passes_for_a_default_tauri_window() {
