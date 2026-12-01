@@ -8,7 +8,18 @@ test('a console window that did not come up maps to its own message', () => {
   assert.equal(consoleOpenErrorId('ConsoleViewerUnavailable'), 'manager.error.consoleViewerUnavailable')
   assert.equal(consoleOpenErrorId('ConsoleViewerLaunchFailed (Access is denied. (os error 5))'),
     'manager.error.consoleViewerLaunchFailed')
+  assert.equal(consoleOpenErrorId('ConsoleViewerWebView2Missing'), 'manager.error.consoleViewerWebView2Missing')
   assert.equal(consoleOpenErrorId('ConsoleTabLimit'), undefined)
+})
+
+test('a console program without WebView2 says to install the WebView2 Runtime (#170)', () => {
+  const zh = translate('zh-TW', 'manager.error.consoleViewerWebView2Missing')
+  const en = translate('en', 'manager.error.consoleViewerWebView2Missing')
+  assert.match(zh, /WebView2 Runtime/)
+  assert.match(zh, /安裝/)
+  assert.match(en, /WebView2 Runtime/)
+  assert.match(en, /[Ii]nstall/)
+  assert.notEqual(zh, translate('zh-TW', 'manager.error.consoleViewerUnavailable'))
 })
 
 test('a console program that Windows refused to start names antivirus and policy', () => {

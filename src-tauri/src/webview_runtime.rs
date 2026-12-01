@@ -99,11 +99,22 @@ pub(super) fn message(chinese: bool) -> String {
     }
 }
 
-/// Returns false after telling the user what to install.
-pub(super) fn ensure_available() -> bool {
-    if tauri::webview_version().is_ok() {
-        return true;
+/// Returns false when the WebView2 Runtime is missing. The GUI first tells the user what to
+/// install; the console viewer does not (#170): `console-open` reports it in the GUI instead,
+/// and a viewer waiting on a dialog would hold neither its lease nor its pipe, so each
+/// "Open console" would start another viewer with another dialog.
+pub(super) fn ensure_available(console_viewer: bool) -> bool {
+    ensure_with(tauri::webview_version().is_ok(), console_viewer, explain_missing)
+}
+
+fn ensure_with(available: bool, console_viewer: bool, explain: impl FnOnce()) -> bool {
+    if !available && !console_viewer {
+        explain();
     }
+    available
+}
+
+fn explain_missing() {
     let ui_language = unsafe { GetUserDefaultUILanguage() };
     let text = wide(&message(chinese(saved_language().as_deref(), ui_language)));
     let title = wide(&desktop_channel::product_title(desktop_channel::workspace_name().as_deref()));
@@ -117,7 +128,6 @@ pub(super) fn ensure_available() -> bool {
             eprintln!("Could not open the WebView2 download: {opened}");
         }
     }
-    false
 }
 
 #[cfg(test)]
@@ -132,6 +142,20 @@ mod tests {
         assert!(message(false).contains(&format!("Evergreen Standalone Installer for {label},")));
         for chinese in [true, false] {
             assert!(message(chinese).contains(DOWNLOAD_PAGE));
+        }
+    }
+
+    #[test]
+    fn the_console_viewer_never_shows_the_webview2_dialog() {
+        // #170: a viewer waiting on this dialog held no lease and no pipe, so every
+        // "Open console" started another viewer with another dialog.
+        let mut shown = 0;
+        assert!(!ensure_with(false, true, || shown += 1), "a viewer without WebView2 ends");
+        assert_eq!(shown, 0, "the viewer does not wait on a dialog");
+        assert!(!ensure_with(false, false, || shown += 1));
+        assert_eq!(shown, 1, "the GUI still explains what to install");
+        for viewer in [true, false] {
+            assert!(ensure_with(true, viewer, || panic!("WebView2 is available")));
         }
     }
 
