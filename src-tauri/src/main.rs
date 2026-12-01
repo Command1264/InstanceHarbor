@@ -451,6 +451,21 @@ fn tauri_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+/// The console viewer could not bring up its window. It ends at once: a Tauri setup error
+/// would only surface on the next window message, which a viewer without a window never
+/// gets, so the process would keep answering `console-open` with no window to show.
+#[cfg(windows)]
+fn viewer_start_failed(error: &str) -> ! {
+    eprintln!("InstanceHarbor server console failed to start: {error}");
+    if let Ok(log) = diagnostics::global() {
+        diagnostic_write(log.record(json!({
+            "type":"console-viewer-start-failed",
+            "error":diagnostics::safe_error(error),
+        })));
+    }
+    std::process::exit(1);
+}
+
 #[cfg(windows)]
 fn run_console(workspace: &str) -> Result<(), String> {
     desktop_channel::validate_workspace(std::path::Path::new(workspace), false)?;
@@ -459,6 +474,13 @@ fn run_console(workspace: &str) -> Result<(), String> {
     let Some(viewer) = instanceharbor::ConsoleViewer::start(workspace)? else {
         return Ok(());
     };
+    // WebView2 can also fail after `build()` returns; Tauri only logs that.
+    let started = viewer.startup_deadline();
+    std::thread::spawn(move || {
+        if !started() {
+            viewer_start_failed("ConsoleViewerStartupDeadline");
+        }
+    });
     let mut context = tauri_context();
     context.config_mut().identifier = desktop_channel::IDENTIFIER.into();
     context.config_mut().app.windows.clear();
@@ -498,11 +520,17 @@ fn run_console(workspace: &str) -> Result<(), String> {
             .enable_clipboard_access()
             .devtools(false)
             .visible(false);
+            // The GUI shares this data folder, so the viewer creates its environment the
+            // same way: other options make WebView2 refuse it (0x8007139F).
             let window = match workspace_binding::webview_data_directory() {
-                Some(folder) => window.data_directory(folder),
+                Some(folder) => match webview_start::environment(&folder, None) {
+                    Ok(environment) => window.data_directory(folder).with_environment(environment),
+                    Err(error) => viewer_start_failed(&error),
+                },
                 None => window,
             }
-            .build()?;
+            .build()
+            .unwrap_or_else(|error| viewer_start_failed(&error.to_string()));
             if let Err(error) =
                 window_placement::fit_window(&window, CONSOLE_SIZE, CONSOLE_MIN_SIZE)
             {
@@ -938,6 +966,24 @@ mod console_viewer_exit_tests {
         let close = body(&source(), "fn terminal_close(");
         assert!(close.contains("let (removed, exit) = viewer.close(&run, version)?;"));
         assert!(close.contains("if exit {\n        app.exit(0);\n    }"));
+    }
+
+    #[test]
+    fn the_viewer_window_uses_the_gui_webview2_environment_options() {
+        // Both processes share one WebView2 data folder. Different options make the second
+        // one fail with 0x8007139F, and Tauri only logs that: the viewer had no window.
+        let console = body(&source(), "fn run_console(");
+        assert!(console.contains("webview_start::environment(&folder, None)"));
+        assert!(console.contains(".with_environment(environment)"));
+    }
+
+    #[test]
+    fn a_viewer_whose_window_fails_ends_instead_of_answering_without_a_window() {
+        // A setup error would only panic on the next window message, which never comes.
+        let console = body(&source(), "fn run_console(");
+        assert!(console.contains("viewer_start_failed("));
+        assert!(!console.contains(".build()?;"), "window errors end the viewer, not setup");
+        assert!(console.contains("viewer.startup_deadline()"));
     }
 
     #[test]

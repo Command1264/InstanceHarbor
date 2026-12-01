@@ -2,9 +2,11 @@
 //! diagnostics log can tell environment creation from controller creation, and watches
 //! for WebView2 processes that end (#117).
 //!
-//! The options match what wry 0.55 uses when it creates the environment itself:
-//! the same browser arguments, the user's UI language, the default scroll bars and
-//! no browser extensions. Tauri passes none of its own for this window.
+//! The options match what wry 0.55 uses when it creates the environment itself for a
+//! default Tauri window: the same browser arguments, the user's UI language, the default
+//! scroll bars and no browser extensions. The console viewer process uses this function
+//! too: it shares the GUI's data folder, and WebView2 refuses a second environment on that
+//! folder whose options differ (0x8007139F), which left the viewer without a window.
 use crate::webview_events;
 use std::path::Path;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -19,8 +21,10 @@ use webview2_com::{
 };
 use windows_core::{Interface, HSTRING, PCWSTR};
 
-/// wry's default arguments: no mini menu, no PDF mini menu, no SmartScreen.
-const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+/// wry's arguments for a Tauri window: no mini menu, no PDF mini menu, no SmartScreen, and
+/// media autoplay, which wry adds because Tauri leaves `autoplay` at wry's default `true`.
+const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+     --autoplay-policy=no-user-gesture-required";
 
 #[link(name = "ole32")]
 unsafe extern "system" {
@@ -221,6 +225,23 @@ pub fn suspend(webview: tauri::webview::PlatformWebview, suspend: bool) {
             if suspend { "suspend" } else { "resume" },
             "failed",
             Some(hresult(&error)),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BROWSER_ARGUMENTS;
+
+    #[test]
+    fn browser_arguments_are_what_wry_passes_for_a_default_tauri_window() {
+        // WebView2 refuses a second environment on the same data folder with other options
+        // (0x8007139F). wry 0.55 adds the autoplay switch because Tauri leaves `autoplay`
+        // at wry's default `true`; a window wry creates the environment for must match.
+        assert_eq!(
+            BROWSER_ARGUMENTS,
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+             --autoplay-policy=no-user-gesture-required"
         );
     }
 }

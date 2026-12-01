@@ -20,6 +20,8 @@ export const managerMessages = {
   'manager.error.managerQueueFull': ['待處理的批次工作已達上限，請等待目前工作完成。', 'The queue of pending batch jobs is full. Wait for current jobs to finish.'],
   'manager.error.invalidBatchTargets': ['每批須包含 1 到 64 台不同實例，請調整選取範圍。', 'Each batch must include 1 to 64 different instances. Adjust the selection.'],
   'manager.error.managerBusy': ['管理服務正在處理其他操作，請稍後重試。', 'The management service is handling another operation. Try again later.'],
+  'manager.error.consoleViewerStarting': ['後台視窗仍在啟動，出現後會自動顯示這台伺服器。若沒有出現，請再按一次「開啟後台」；一直沒有出現時，請保留 GUI 診斷紀錄並回報。', 'The console window is still starting and shows this server when it appears. If it does not appear, select Open console again; if it never appears, keep the GUI diagnostic log and report it.'],
+  'manager.error.consoleViewerUnavailable': ['後台視窗無法顯示。請再按一次「開啟後台」；若仍失敗，請保留 GUI 診斷紀錄並回報。', 'The console window could not be shown. Select Open console again; if it still fails, keep the GUI diagnostic log and report it.'],
   'manager.error.stopTimeout': ['停止結果尚未確認。請核對工作階段後再試。', 'The stop result is unconfirmed. Check the session and try again.'],
   'manager.error.instanceMustBeStopped': ['請先正常停止伺服器，再修改設定。', 'Stop the server normally before changing settings.'],
   'manager.error.worldGenerationOnly': ['世界生成設定只能在建立新世界時套用。', 'World generation settings apply only when a new world is created.'],

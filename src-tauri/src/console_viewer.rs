@@ -8,6 +8,13 @@ const TAB_LIMIT: usize = 64;
 static OPEN: Mutex<()> = Mutex::new(());
 /// Sent by the Manager on tray Quit and `app-exit` (#114). Anything else on the pipe is a tab.
 const QUIT_REQUEST: &str = r#"{"quit":true}"#;
+/// How long `console-open` waits for a starting viewer's window. The GUI's request to the
+/// Manager ends after 3 seconds (`host_pipe::local_request`), and the Host probe and the
+/// title come first, so this stays well below that.
+const OPEN_WAIT: Duration = Duration::from_secs(2);
+/// A viewer whose window page has not asked for tabs by then ends itself, so the next
+/// `console-open` starts a new one instead of reaching a viewer without a window.
+const STARTUP_DEADLINE: Duration = Duration::from_secs(20);
 
 fn endpoint(root: &Path) -> Result<String> {
     let scope = content_revision::revision(root.to_string_lossy().to_lowercase().as_bytes())?;
@@ -35,10 +42,14 @@ struct Tabs {
     pending: Vec<Tab>,
     version: u64,
     closing: bool,
+    /// The window's page has asked for tabs at least once, so the window exists and its
+    /// page runs. Until then a tab only waits in `pending`.
+    ready: bool,
 }
 
 impl Tabs {
-    fn open(&mut self, mut tab: Tab) -> Result<()> {
+    /// Queues the tab; `Ok(ready)` says whether the window's page is already taking tabs.
+    fn open(&mut self, mut tab: Tab) -> Result<bool> {
         if self.closing {
             return Err("ConsoleViewerClosing".into());
         }
@@ -54,7 +65,13 @@ impl Tabs {
         self.open.insert(tab.run.clone(), tab.clone());
         self.pending.retain(|pending| pending.run != tab.run);
         self.pending.push(tab);
-        Ok(())
+        Ok(self.ready)
+    }
+
+    /// The window's page polls this; its first poll shows that the window came up.
+    fn take_pending(&mut self) -> Vec<Tab> {
+        self.ready = true;
+        std::mem::take(&mut self.pending)
     }
 
     // A later open request wins over a close sent by the renderer before it saw
@@ -82,12 +99,13 @@ fn respond(tabs: &Mutex<Tabs>, exit: &mpsc::Sender<()>, request: &str) -> String
         let mut tabs = tabs.lock().map_err(fail)?;
         if request == QUIT_REQUEST {
             tabs.quit();
-            return exit.send(()).map_err(fail);
+            return exit.send(()).map_err(fail).map(|_| None);
         }
-        tabs.open(serde_json::from_str(request).map_err(|_| "InvalidConsoleRequest")?)
+        tabs.open(serde_json::from_str(request).map_err(|_| "InvalidConsoleRequest")?).map(Some)
     })();
     match result {
-        Ok(()) => json!({"ok":true}).to_string(),
+        Ok(None) => json!({"ok":true}).to_string(),
+        Ok(Some(ready)) => json!({"ok":true,"ready":ready}).to_string(),
         Err(error) => json!({"error":error}).to_string(),
     }
 }
@@ -143,7 +161,23 @@ impl ConsoleViewer {
     }
 
     pub fn pending(&self) -> Result<Vec<Tab>> {
-        Ok(std::mem::take(&mut self.tabs.lock().map_err(fail)?.pending))
+        Ok(self.tabs.lock().map_err(fail)?.take_pending())
+    }
+
+    /// Waits up to the startup deadline for the window's page. `false` means the viewer
+    /// has no working window and must end (it was never offered to the user).
+    pub fn startup_deadline(&self) -> impl FnOnce() -> bool + Send + 'static {
+        let tabs = Arc::clone(&self.tabs);
+        move || {
+            let until = Instant::now() + STARTUP_DEADLINE;
+            while Instant::now() < until {
+                if tabs.lock().is_ok_and(|tabs| tabs.ready) {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            tabs.lock().is_ok_and(|tabs| tabs.ready)
+        }
     }
 
     pub fn title(&self, run: &str) -> Result<String> {
@@ -240,20 +274,27 @@ pub(super) fn open(root: &Path, name: &str, run: &str) -> Result<Value> {
     })
     .map_err(fail)?;
     let _opening = OPEN.lock().map_err(fail)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + OPEN_WAIT;
     let mut next_launch = Instant::now();
+    // A viewer answered but its window was not up yet; the tab waits there.
+    let mut queued = false;
     loop {
         match host_pipe::local_request_executable(&pipe, &gui, &frame) {
             Ok((pid, reply)) => {
                 let reply: Value = serde_json::from_str(&reply).map_err(fail)?;
-                if reply["ok"] == true {
+                // `ready` is missing only from viewers older than this check.
+                if reply["ok"] == true && reply["ready"] != false {
                     return Ok(json!({"run":run, "viewerPid":pid}));
                 }
-                let error = reply["error"]
-                    .as_str()
-                    .unwrap_or("ConsoleResultUnconfirmed");
-                if error != "ConsoleViewerClosing" {
-                    return Err(error.into());
+                if reply["ok"] == true {
+                    queued = true;
+                } else {
+                    let error = reply["error"]
+                        .as_str()
+                        .unwrap_or("ConsoleResultUnconfirmed");
+                    if error != "ConsoleViewerClosing" {
+                        return Err(error.into());
+                    }
                 }
             }
             Err(error) if error == "ManagerPipeUnavailable" => {
@@ -265,7 +306,8 @@ pub(super) fn open(root: &Path, name: &str, run: &str) -> Result<Value> {
             Err(error) => return Err(error),
         }
         if Instant::now() >= deadline {
-            return Err("ConsoleViewerUnavailable".into());
+            // Not shown yet: the GUI says so instead of reporting an open window.
+            return Err(if queued { "ConsoleViewerStarting" } else { "ConsoleViewerUnavailable" }.into());
         }
         thread::sleep(Duration::from_millis(35));
     }
@@ -285,14 +327,40 @@ mod tests {
         }
     }
 
+    fn ready() -> Tabs {
+        let mut tabs = Tabs::default();
+        tabs.take_pending();
+        tabs
+    }
+
     fn opened(tabs: &mut Tabs, run: &str) -> u64 {
         tabs.open(tab(run)).unwrap();
         tabs.open[run].version
     }
 
     #[test]
-    fn closing_the_last_tab_ends_the_viewer_and_refuses_later_opens() {
+    fn a_tab_is_not_reported_shown_until_the_window_page_takes_tabs() {
+        // A viewer whose window never came up must not report the tab as shown (the bug:
+        // console-open succeeded while the viewer had no window).
         let mut tabs = Tabs::default();
+        assert_eq!(tabs.open(tab("run-1")), Ok(false), "queued, window not up yet");
+        assert_eq!(tabs.take_pending().len(), 1, "the page's first poll takes the queued tab");
+        assert_eq!(tabs.open(tab("run-2")), Ok(true));
+    }
+
+    #[test]
+    fn the_pipe_reply_says_whether_the_window_is_up() {
+        let tabs = Mutex::new(Tabs::default());
+        let (exit, _requested) = mpsc::channel();
+        let open = serde_json::to_string(&tab("run-1")).unwrap();
+        assert_eq!(respond(&tabs, &exit, &open), json!({"ok":true,"ready":false}).to_string());
+        tabs.lock().unwrap().take_pending();
+        assert_eq!(respond(&tabs, &exit, &open), json!({"ok":true,"ready":true}).to_string());
+    }
+
+    #[test]
+    fn closing_the_last_tab_ends_the_viewer_and_refuses_later_opens() {
+        let mut tabs = ready();
         let first = opened(&mut tabs, "run-1");
         let second = opened(&mut tabs, "run-2");
         assert_eq!(tabs.close("run-1", first), (true, false), "another tab is still open");
@@ -303,7 +371,7 @@ mod tests {
 
     #[test]
     fn a_close_sent_before_the_tab_was_opened_again_keeps_it() {
-        let mut tabs = Tabs::default();
+        let mut tabs = ready();
         let old = opened(&mut tabs, "run-1");
         let reopened = opened(&mut tabs, "run-1");
         assert_eq!(tabs.close("run-1", old), (false, false));
@@ -314,10 +382,10 @@ mod tests {
 
     #[test]
     fn quit_request_ends_the_viewer_even_with_tabs_open() {
-        let tabs = Mutex::new(Tabs::default());
+        let tabs = Mutex::new(ready());
         let (exit, requested) = mpsc::channel();
         let open = serde_json::to_string(&tab("run-1")).unwrap();
-        assert_eq!(respond(&tabs, &exit, &open), json!({"ok":true}).to_string());
+        assert_eq!(respond(&tabs, &exit, &open), json!({"ok":true,"ready":true}).to_string());
         assert!(requested.try_recv().is_err(), "opening a tab does not end the viewer");
         assert_eq!(respond(&tabs, &exit, QUIT_REQUEST), json!({"ok":true}).to_string());
         assert!(requested.try_recv().is_ok(), "the viewer was asked to exit");
