@@ -11,31 +11,97 @@ pub(super) const PROFILES: &[(&str, &[&str])] = &[
     ("FOLIA", &["26.1.2"]),
 ];
 
+/// A release version such as `1.8.8`, `1.14` or `26.3`. Snapshots and
+/// pre-releases do not parse. It prints the way it was written.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct McVersion {
+    parts: [u16; 3],
+    len: u8,
+}
+
+impl McVersion {
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        let mut parts = [0; 3];
+        let mut len = 0;
+        for piece in text.split('.') {
+            if len == 3 || piece.is_empty() || piece.len() > 4 || !piece.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            parts[len] = piece.parse().ok()?;
+            len += 1;
+        }
+        (len >= 2).then_some(Self { parts, len: len as u8 })
+    }
+
+    fn at_least(self, version: [u16; 3]) -> bool {
+        self.parts >= version
+    }
+}
+
+impl std::fmt::Display for McVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let parts = self.parts[..usize::from(self.len)].iter().map(u16::to_string).collect::<Vec<_>>();
+        f.write_str(&parts.join("."))
+    }
+}
+
+/// Versions between the last checked core without a setting and the first
+/// checked core with it are unknown: the field stays closed as unverified.
+/// The boundaries come from the strings in the Spigot server JARs 1.8.8 to
+/// 26.3 (#166); Paper and Folia share the Minecraft server properties.
+#[derive(PartialEq, Eq)]
+enum Presence {
+    Absent,
+    Unknown,
+    Present,
+}
+
+fn since(version: McVersion, last_without: [u16; 3], first_with: [u16; 3]) -> Presence {
+    if version.at_least(first_with) {
+        Presence::Present
+    } else if version.at_least(last_without) && version.parts != last_without {
+        Presence::Unknown
+    } else {
+        Presence::Absent
+    }
+}
+
+fn until(version: McVersion, last_with: [u16; 3], first_without: [u16; 3]) -> Presence {
+    match since(version, last_with, first_without) {
+        Presence::Present => Presence::Absent,
+        Presence::Unknown => Presence::Unknown,
+        Presence::Absent => Presence::Present,
+    }
+}
+
+/// The 1.21 releases after 1.21.8 rename the game rules but keep them in
+/// level.dat; 26.1 moves them to their own file. Settings for those
+/// transitional releases are not checked yet.
+const LAST_LEGACY: [u16; 3] = [1, 21, 8];
+const FIRST_CURRENT: [u16; 3] = [26, 0, 0];
+
 #[derive(Clone, Copy)]
 pub(super) struct Profile {
     pub(super) family: &'static str,
-    pub(super) version: &'static str,
+    pub(super) version: McVersion,
 }
 
 impl Profile {
+    /// Any release of a known family from 1.8.8 on, not only the versions in
+    /// `PROFILES`, so a core that is not in the built-in list still gets the
+    /// settings of its Minecraft version (#166).
     pub(super) fn resolve(family: &str, version: &str) -> Result<Self> {
-        PROFILES
-            .iter()
-            .find_map(|(candidate, versions)| {
-                candidate
-                    .eq_ignore_ascii_case(family)
-                    .then(|| {
-                        versions
-                            .iter()
-                            .find(|known| **known == version)
-                            .map(|version| Self {
-                                family: candidate,
-                                version,
-                            })
-                    })
-                    .flatten()
-            })
-            .ok_or_else(|| format!("UnknownInitializationProfile: {family} {version}"))
+        let unknown = || format!("UnknownInitializationProfile: {family} {version}");
+        let family = ["PAPER", "SPIGOT", "FOLIA"]
+            .into_iter()
+            .find(|candidate| candidate.eq_ignore_ascii_case(family))
+            .ok_or_else(unknown)?;
+        let parsed = McVersion::parse(version).ok_or_else(unknown)?;
+        let legacy = parsed.at_least([1, 8, 8]) && parsed.parts <= LAST_LEGACY;
+        if !legacy && !parsed.at_least(FIRST_CURRENT) {
+            return Err(unknown());
+        }
+        Ok(Self { family, version: parsed })
     }
 
     pub(super) fn key(self) -> String {
@@ -43,7 +109,17 @@ impl Profile {
     }
 
     pub(super) fn current_storage(self) -> bool {
-        self.version.starts_with("26.")
+        self.version.at_least(FIRST_CURRENT)
+    }
+
+    /// `difficulty` and `gamemode` are numbers in server.properties before 1.14.
+    pub(super) fn numeric_choices(self) -> bool {
+        !self.version.at_least([1, 14, 0])
+    }
+
+    /// `level-type` takes namespaced IDs such as `minecraft:flat`.
+    pub(super) fn namespaced_level_type(self) -> bool {
+        self.version.at_least([1, 20, 6])
     }
 }
 
@@ -149,6 +225,7 @@ pub(super) const REASONS: &[(&str, &str)] = &[
     ("ruleReadback", "尚未接入已核對工作階段的遊戲規則讀回。"),
     ("timeReadback", "時間需要獨立確認及工作階段讀回。"),
     ("profileUnknown", "無法核對核心與 Minecraft 版本。"),
+    ("versionUnverified", "尚未核對此 Minecraft 版本是否有這個欄位。"),
     ("spigotOverride", "Spigot 可能覆寫此值，需先核對有效設定。"),
     ("noUniqueValue", "找不到唯一的目前值，需先核對設定檔。"),
     ("manualFormat", "此值的格式需要人工處理。"),
@@ -216,29 +293,34 @@ impl Field {
     }
 
     pub(super) fn gate(&self, profile: Profile, existing: bool) -> (&'static str, &'static str) {
-        let pre114 = matches!(profile.version, "1.8.8" | "1.12.2");
-        let pre116 = pre114 || matches!(profile.version, "1.14" | "1.14.4");
-        let pre120 = pre116 || profile.version == "1.16.5";
         if existing && matches!(self.key, "worldType" | "level-seed" | "generate-structures") {
             return ("unsupported", "newWorldOnly");
         }
-        let unsupported = match self.key {
-            "simulation-distance"
-            | "require-resource-pack"
-            | "resource-pack-prompt"
-            | "rate-limit" => pre120,
-            "trident-despawn-rate" | "enforce-whitelist" => pre114,
-            "entity-broadcast-range-percentage" | "enable-status" | "sync-chunk-writes" => pre116,
-            "max_entity_cramming" | "function-permission-level" => profile.version == "1.8.8",
-            "allow_entering_nether_using_portals" => !profile.current_storage(),
-            "spawn-animals" | "spawn-npcs" => {
-                profile.current_storage() || profile.version == "1.21.8"
+        let version = profile.version;
+        let presence = match self.key {
+            "simulation-distance" => since(version, [1, 17, 1], [1, 18, 2]),
+            "require-resource-pack" | "resource-pack-prompt" => since(version, [1, 16, 5], [1, 17, 1]),
+            "rate-limit" => since(version, [1, 16, 1], [1, 16, 2]),
+            "entity-broadcast-range-percentage" | "enable-status" | "sync-chunk-writes" => {
+                since(version, [1, 15, 2], [1, 16, 1])
             }
-            "resource-pack-id" => !profile.current_storage() && profile.version != "1.21.8",
-            _ => false,
+            "trident-despawn-rate" => since(version, [1, 14, 4], [1, 15, 2]),
+            "function-permission-level" => since(version, [1, 14, 2], [1, 14, 4]),
+            "enforce-whitelist" => since(version, [1, 12, 2], [1, 13, 0]),
+            "max_entity_cramming" => since(version, [1, 8, 8], [1, 12, 2]),
+            "resource-pack-id" => since(version, [1, 19, 4], [1, 20, 6]),
+            "spawn-animals" | "spawn-npcs" => until(version, [1, 20, 6], LAST_LEGACY),
+            "allow_entering_nether_using_portals" if !profile.current_storage() => Presence::Absent,
+            // Plain `DEFAULT`/`FLAT` up to 1.16.5, namespaced IDs from 1.20.6.
+            "worldType" if !profile.namespaced_level_type() && version.at_least([1, 16, 5]) && version.parts != [1, 16, 5] => {
+                Presence::Unknown
+            }
+            _ => Presence::Present,
         };
-        if unsupported {
-            return ("unsupported", "noFieldForVersion");
+        match presence {
+            Presence::Absent => return ("unsupported", "noFieldForVersion"),
+            Presence::Unknown => return ("unverified", "versionUnverified"),
+            Presence::Present => (),
         }
         if self.key == "sync-chunk-writes" && profile.family != "SPIGOT" {
             return ("unverified", "jvmFlagUnverified");
@@ -251,7 +333,7 @@ impl Field {
         match self.binding(profile) {
             Binding::Yaml(_, _) if self.key == "allow-nether" => ("available", ""),
             Binding::Yaml("spigot.yml", _)
-                if matches!(profile.version, "1.14" | "1.14.4")
+                if version.at_least([1, 14, 0]) && !version.at_least([1, 15, 0])
                     && matches!(self.key, "view-distance" | "trident-despawn-rate") =>
             {
                 ("unverified", "overrideUnverified")
@@ -264,7 +346,7 @@ impl Field {
             }
             Binding::Yaml("spigot.yml", _) => ("available", ""),
             Binding::Yaml(_, _) => ("unverified", "yamlNotWired"),
-            Binding::Rule(_) if !existing && world_live::first_ready::supports(profile.version, self.section, self.key) => ("available", ""),
+            Binding::Rule(_) if !existing && world_live::first_ready::supports(&version.to_string(), self.section, self.key) => ("available", ""),
             Binding::Rule(_) => ("unverified", "ruleReadback"),
             Binding::Time if !existing => ("available", ""),
             Binding::Time => ("unverified", "timeReadback"),
@@ -345,7 +427,7 @@ impl Field {
                 .ok_or_else(invalid),
             Text(max) if value.encode_utf16().count() <= max => Ok(value.into()),
             Choice(options) if options.contains(&value) => Ok(value.into()),
-            Choice(options) if profile.version == "1.8.8" || profile.version == "1.12.2" => value
+            Choice(options) if profile.numeric_choices() => value
                 .parse::<usize>()
                 .ok()
                 .and_then(|index| options.get(index))
@@ -357,7 +439,7 @@ impl Field {
     }
 
     pub(super) fn encode(&self, value: &str, profile: Profile) -> String {
-        if matches!(profile.version, "1.8.8" | "1.12.2")
+        if profile.numeric_choices()
             && matches!(self.key, "difficulty" | "gamemode")
         {
             let Choice(options) = self.kind else {
@@ -409,12 +491,12 @@ mod yaml_version_tests {
             ("FOLIA", "26.1.2", "simulation-distance", "unverified"),
             ("SPIGOT", "1.12.2", "item-despawn-rate", "available"),
             ("SPIGOT", "1.14", "view-distance", "unverified"),
-            ("SPIGOT", "1.14", "trident-despawn-rate", "unverified"),
+            ("SPIGOT", "1.14", "trident-despawn-rate", "unsupported"),
             ("SPIGOT", "1.16.5", "item-despawn-rate", "available"),
             ("SPIGOT", "1.16.5", "trident-despawn-rate", "available"),
             ("PAPER", "1.14", "item-despawn-rate", "available"),
             ("PAPER", "1.14.4", "item-despawn-rate", "available"),
-            ("PAPER", "1.14.4", "trident-despawn-rate", "unverified"),
+            ("PAPER", "1.14.4", "trident-despawn-rate", "unsupported"),
             ("PAPER", "1.14.4", "view-distance", "unverified"),
             ("PAPER", "1.20.6", "item-despawn-rate", "available"),
             ("PAPER", "1.20.6", "simulation-distance", "unverified"),
@@ -430,5 +512,53 @@ mod yaml_version_tests {
                 assert_eq!(field.gate(profile, existing).0, status, "{family} {version} {key}");
             }
         }
+    }
+
+    // #166: every release from 1.8.8 resolves, not only the listed ones.
+    #[test]
+    fn any_release_of_a_known_family_resolves() {
+        for (family, version) in [("SPIGOT", "26.3"), ("spigot", "1.16.3"), ("PAPER", "1.9.4"), ("FOLIA", "26.2"), ("PAPER", "1.21.8")] {
+            let profile = Profile::resolve(family, version).unwrap();
+            assert_eq!(profile.key(), format!("{}@{version}", family.to_ascii_uppercase()));
+        }
+        // Transitional 1.21 releases, too old, pre-releases and unknown families stay closed.
+        for (family, version) in [("SPIGOT", "1.21.9"), ("SPIGOT", "1.21.11"), ("SPIGOT", "1.7.10"),
+            ("PAPER", "26.3-pre1"), ("PAPER", "26"), ("PURPUR", "26.3"), ("PAPER", "1.20.6.1")] {
+            assert!(Profile::resolve(family, version).is_err(), "{family} {version}");
+        }
+    }
+
+    // Boundaries read from the Spigot server JARs 1.8.8 to 26.3 (#166). A version
+    // between two checked cores is unverified rather than guessed.
+    #[test]
+    fn field_presence_follows_the_checked_spigot_jars() {
+        for (version, key, status, reason) in [
+            ("1.12.2", "function-permission-level", "unsupported", "noFieldForVersion"),
+            ("1.14.3", "function-permission-level", "unverified", "versionUnverified"),
+            ("1.14.4", "function-permission-level", "available", ""),
+            ("1.12.2", "enforce-whitelist", "unsupported", "noFieldForVersion"),
+            ("1.13", "enforce-whitelist", "available", ""),
+            ("1.16.1", "rate-limit", "unsupported", "noFieldForVersion"),
+            ("1.16.3", "rate-limit", "available", ""),
+            ("1.17.1", "simulation-distance", "unsupported", "noFieldForVersion"),
+            ("1.18.1", "simulation-distance", "unverified", "versionUnverified"),
+            ("1.18.2", "simulation-distance", "available", ""),
+            ("26.3", "simulation-distance", "available", ""),
+            ("1.20.6", "spawn-animals", "available", ""),
+            ("1.21.4", "spawn-animals", "unverified", "versionUnverified"),
+            ("1.21.8", "spawn-animals", "unsupported", "noFieldForVersion"),
+            ("26.3", "spawn-animals", "unsupported", "noFieldForVersion"),
+            ("1.8.8", "max_entity_cramming", "unsupported", "noFieldForVersion"),
+            ("1.10.2", "max_entity_cramming", "unverified", "versionUnverified"),
+            ("1.18.2", "worldType", "unverified", "versionUnverified"),
+            ("1.16.5", "worldType", "available", ""),
+            ("26.3", "allow-nether", "available", ""),
+        ] {
+            let profile = Profile::resolve("SPIGOT", version).unwrap();
+            let field = FIELDS.iter().find(|field| field.key == key && field.section != "spigot").unwrap();
+            assert_eq!(field.gate(profile, false), (status, reason), "{version} {key}");
+        }
+        assert!(Profile::resolve("SPIGOT", "1.13.2").unwrap().numeric_choices());
+        assert!(!Profile::resolve("SPIGOT", "1.14").unwrap().numeric_choices());
     }
 }

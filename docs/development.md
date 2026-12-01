@@ -209,6 +209,17 @@ repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.h
   獨立主控台視窗（後台元件無法使用時的備用方式，見「伺服器後台」）屬於 Host，「結束」不會關閉它：關閉它會立即停止伺服器。
 - 伺服器停止（或被新的 run 取代）時，後台的分頁自動關閉；最後一個分頁關閉時後台程序結束。前端判斷在 `src/console-session.js`，
   分頁與結束條件在 `console_viewer.rs` 的 `Tabs::close`，兩者都有回歸測試。
+- 後台確認視窗已顯示才回報「開啟後台」成功：後台視窗的頁面第一次向後台程序取分頁後，後台才算就緒（`Tabs::take_pending`）。
+  就緒前收到的分頁先排隊，回覆帶 `ready:false`；Manager 的 `console-open` 最多等 2 秒（GUI 對 Manager 的單次請求期限是 3 秒），
+  仍未就緒時回報 `ConsoleViewerStarting`（分頁仍排隊，就緒後自動顯示），沒有後台回應時回報 `ConsoleViewerUnavailable`，
+  GUI 顯示對應的說明（`src/console-open-error.ts`），不再靜默成功。
+  後台建立視窗失敗，或啟動 20 秒內頁面沒有取過分頁時，寫入 GUI 診斷紀錄 `console-viewer-start-failed`
+  （`error.code` 例如 `WebView2EnvironmentFailed`、`ConsoleViewerStartupDeadline`）並結束程序，下次「開啟後台」會重新啟動後台。
+  過去 Tauri setup 的錯誤要等下一則視窗訊息才會讓程序結束，沒有視窗的後台收不到訊息，會一直留著並對每次 `console-open` 回報成功。
+  就緒之後，後台監看自己 WebView2 的 `ProcessFailed`：瀏覽器程序結束、頁面的 renderer 結束或停止回應時（`webview_start::page_lost`），
+  寫入 `console-viewer-page-lost`（`kind`、`reason`、`exitCode`）並結束程序，下次「開啟後台」重新啟動後台；伺服器留在 Host 繼續執行。
+  WebView2 會自行重啟的 GPU、utility 等程序不算。Windows 拒絕啟動後台程式（防毒軟體、AppLocker 等）時，
+  `console-open` 回報 `ConsoleViewerLaunchFailed (<Windows 錯誤>)`，GUI 顯示對應說明。
 - 結束看門狗：主視窗關閉後，GUI 暫停向 Manager 登記，避免重新啟動使用者剛結束的 Manager。
   10 秒後程序仍在、且已沒有任何可見視窗時，記錄 `gui-exit-watchdog` 並直接結束程序；仍有可見視窗代表關閉被取消，看門狗解除。
   開發版可設定環境變數 `IH_DEV_HANG_ON_EXIT=1` 啟動 GUI，讓程序在結束時卡住，用來驗證看門狗。
@@ -221,7 +232,11 @@ repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.h
   - 啟動期限：程序建立 20 秒後仍沒有顯示主視窗時，GUI 記錄 `gui-startup-deadline`（`stage` 是最後到達的啟動階段，
     `webview` 是下列 WebView2 事件），然後結束程序、釋放鎖。
   - WebView2 事件（`type` 為 `webview2`）：主視窗的 WebView2 環境由 InstanceHarbor 自己建立（`src-tauri/src/webview_start.rs`，
-    選項與 wry 0.55 自建時相同），所以能分別記錄環境建立與控制項建立的開始、完成或失敗（HRESULT），並記錄 `ProcessFailed`（哪種程序結束、原因與結束代碼）。
+    選項與 wry 0.55 為預設 Tauri 視窗自建時相同），所以能分別記錄環境建立與控制項建立的開始、完成或失敗（HRESULT），並記錄 `ProcessFailed`（哪種程序結束、原因與結束代碼）。
+  - 伺服器後台視窗程序與 GUI 共用同一個 WebView2 資料夾，也用同一個函式建立環境。同一資料夾上選項不同的第二個環境會被 WebView2 拒絕
+    （`0x8007139F`）。1.2.0 到 1.4.0 的 GUI 自建環境時少了 wry 預設加入的 `--autoplay-policy=no-user-gesture-required`，
+    所以 GUI 開著時，由 wry 建立環境的後台沒有視窗，「開啟後台」沒有任何反應。`webview_start.rs` 的測試鎖定瀏覽器參數，
+    `main.rs` 的測試檢查後台使用同一個函式。
   - 開發版測試開關：環境變數 `IH_DEV_SIMULATE_WEBVIEW2=hang` 讓環境建立永遠不完成，`=hang-deaf` 再加上不理會接手的結束請求（驗證 2 秒後強制結束），`=exit` 在控制項建立後結束 WebView2 瀏覽器程序。
     GUI 讀取後立即從自己的環境移除，它啟動的 Manager 與之後從系統匣開啟的 GUI 不會繼承。正式版不編入。
   - 實測：`tests/verify-stuck-gui.ps1` 對兩種模擬分別檢查期限、15 秒後從系統匣開啟會接手、15 秒內開啟不會接手，以及正常顯示的 GUI 不會被結束。
@@ -622,6 +637,19 @@ ZIP 目錄記錄每個項目的 CRC，任一項目內容改變都會使目錄改
 清單中繼資料以 `offline: true` 標示離線辨識的版本，介面在滑鼠提示與詳細面板說明「版本由核心檔內容讀出，未與內建清單或官方來源比對。」。
 離線辨識與網路無關：清單刷新時不連線核對，所以網路正常時也可能出現。
 「核心維護」在核心未核對時以 `identified` 回傳離線辨識的版本，「目前版本」只加註「（離線辨識）」；核心更新是否可用仍依 `trusted_profile`，不因離線辨識而改變。
+
+#### 未核對核心的其他功能（#166）
+
+只有核心更新需要已核對的核心（`trusted_profile`）。世界設定、遊戲規則（即時與停止後寫入存檔）、自動選擇 Java、
+啟動前的設定差異與主控台標題，改用 `core_maintenance::known_profile`：依序採用內建清單、同雜湊的登記（含未核對的登記），
+沒有登記時採用核心 JAR 自己的標示（`core_artifact::claim`）。登記的雜湊與目前 JAR 不符時仍視為核心已變更，不沿用舊資料。
+世界設定的回應以 `coreUnverified: true` 標示未核對的核心，設定頁顯示警告，但不擋操作。
+
+世界設定與初始化預設的欄位依「核心種類＋Minecraft 版本」決定（`policy_catalog.rs`）。Paper、Spigot、Folia 從 1.8.8 到 1.21.8，
+以及 26.1 起的任何正式版都能解析，不再限於 `PROFILES` 列出的版本（`PROFILES` 只是初始化預設頁提供的版本選項）。
+各欄位從哪個版本開始存在，依 Spigot 1.8.8～26.3 伺服器 JAR 中實際出現的設定鍵決定；位於「最後一個確認沒有」與「第一個確認有」
+之間的版本，欄位標示為未核對（`versionUnverified`），不猜測。1.21.9～1.21.11 改了遊戲規則名稱但仍存於 `level.dat`，
+尚未核對，所以暫不解析。快照與預發行版（例如 `26.3-pre1`）也不解析。
 
 #### 共用核心
 

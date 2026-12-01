@@ -750,10 +750,8 @@ fn launch_java(root: &Path, config: &Instance, directory: &Path) -> Result<PathB
     let jar = core_artifact::jar(directory, config);
     no_redirect(&jar)?;
     let digest = content_revision::file_revision(&jar)?;
-    // Java selection may use an unverified profile recorded for this exact file.
-    let profile = core_maintenance::trusted_profile(config, digest.clone())
-        .or_else(|| config.core_profile.clone().filter(|profile| profile.sha256 == digest))
-        .ok_or("AutoJavaUnavailable")?;
+    // Java selection may use an unverified profile of this exact file (#166).
+    let profile = core_maintenance::known_profile(config, &jar, digest).ok_or("AutoJavaUnavailable")?;
     global_java::resolve(root, &profile)
 }
 

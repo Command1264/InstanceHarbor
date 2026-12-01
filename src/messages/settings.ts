@@ -2,6 +2,8 @@
 export const settingsMessages = {
   'settingsPage.themePreviewFailed': ['無法預覽視窗主題：{reason}', 'Could not preview the window theme: {reason}'],
   'settingsPage.saveOrRestoreFirst': ['請先儲存或還原這個版本的變更。', 'Save or restore the changes for this version first.'],
+  'settingsPage.worldRuleProfileUnverified': ['核心與 Minecraft 版本尚未核對，無法判斷哪些遊戲規則可以在這裡編輯。使用內建清單中的核心後即可編輯；也可以在主控台用指令修改。', 'The core and Minecraft version are not verified, so InstanceHarbor cannot tell which game rules can be edited here. Use a core from the built-in list to edit them here, or change them with commands in the console.'],
+  'settingsPage.worldRuleCoreChanged': ['核心檔案已變更，請先按核心的「檢查更新」重新核對，再編輯遊戲規則。', 'The core file changed. Use “Check for updates” on the core to verify it again, then edit game rules.'],
   'settingsPage.worldRuleRangeFailed': ['無法核對遊戲規則的可編輯範圍：{reason}', 'Could not verify which game rules can be edited: {reason}'],
   'settingsPage.yamlExternalChanges': ['發現 {count} 項外部變更', 'External changes found: {count}'],
   'settingsPage.yamlFilesChanged': ['{count} 份檔案內容有變更', 'Files with changed content: {count}'],
@@ -57,6 +59,7 @@ export const settingsMessages = {
   'settingsPage.jvmFlags': ['JVM 旗標', 'JVM flags'],
   'settingsPage.jvmFlagsHelp': ['每行一個旗標，可用 ActiveProcessorCount、ParallelGCThreads、ConcGCThreads、MaxGCPauseMillis、InitiatingHeapOccupancyPercent、G1ReservePercent。例如 -XX:MaxGCPauseMillis=100。', 'Enter one flag per line. Available flags: ActiveProcessorCount, ParallelGCThreads, ConcGCThreads, MaxGCPauseMillis, InitiatingHeapOccupancyPercent, G1ReservePercent. For example, -XX:MaxGCPauseMillis=100.'],
   'settingsPage.initProfile': ['核心與 Minecraft 版本', 'Core and Minecraft version'],
+  'settingsPage.worldCoreUnverified': ['核心未通過內建清單核對，版本取自 JAR 本身的標示。設定可以照常使用，但核心更新可能無法使用。', 'The core is not in the built-in list, so its version comes from what the JAR states. Settings work as usual, but core updates may be unavailable.'],
   'settingsPage.worldProfilePending': ['核心與 Minecraft 版本待核對', 'Core and Minecraft version not verified'],
   'settingsPage.worldApplyNotice': ['設定檔變更在正常停止後套用；遊戲規則即時套用。', 'File changes apply after a graceful stop. Game rules apply immediately.'],
   'settingsPage.yamlPreflightTitle': ['啟動前 YAML 核對', 'YAML check before start'],
