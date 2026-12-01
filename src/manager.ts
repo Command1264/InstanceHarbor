@@ -3,6 +3,7 @@ import { tr, type LanguagePreference, type MessageId, type TimeFormat } from './
 import type { SelectionColorPreference } from './theme'
 import type { ConsoleChoice } from './console-tier.ts'
 import { javaStartErrorId } from './java-start-error.ts'
+import { consoleOpenErrorId } from './console-open-error.ts'
 import { jvmErrorText } from './jvm-inheritance.ts'
 import { worldLiveIssueId } from './world-live-issue.ts'
 import type { CoreUpdateProgress } from './core-progress.ts'
@@ -243,6 +244,8 @@ export function errorText(error: unknown) {
   if (raw.includes('ImportManagementUnconfirmed')) return tr('manager.error.importManagementUnconfirmed')
   if (raw.includes('PortAlreadyRegistered')) return tr('manager.error.portAlreadyRegistered')
   if (raw.includes('PortOccupied')) return tr('manager.error.portOccupied')
+  const consoleOpen = consoleOpenErrorId(raw)
+  if (consoleOpen) return tr(consoleOpen)
   const javaStart = javaStartErrorId(raw)
   if (javaStart) return tr(javaStart)
   if (raw.includes('JavaShimNotAllowed')) return tr('manager.error.javaShimNotAllowed')
