@@ -76,6 +76,9 @@ jobs:
           if ("$hostLine" -ne "host: ${{ matrix.target }}") { throw "Expected a ${{ matrix.target }} host toolchain, got '$hostLine'." }
 
       - name: Cache Cargo downloads and build output
+        # Build scripts record absolute paths in src-tauri/target, so a target folder saved
+        # from another checkout location (for example C:\a instead of D:\a) fails to build.
+        # The workspace path keeps each location's cache apart (#161).
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -83,8 +86,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: cargo-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: cargo-${{ env.RUSTUP_TOOLCHAIN }}-
+          key: cargo-${{ env.RUSTUP_TOOLCHAIN }}-${{ github.workspace }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-${{ env.RUSTUP_TOOLCHAIN }}-${{ github.workspace }}-
 
       - name: Use a long-form temporary folder
         # The runner's TEMP is an 8.3 short path (C:\Users\RUNNER~1\...). Development-channel
