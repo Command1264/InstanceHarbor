@@ -19,7 +19,7 @@ export function coreProgressStep(progress?: CoreUpdateProgress | null): MessageI
   return progress && Object.hasOwn(steps, progress.phase) ? steps[progress.phase] : undefined
 }
 
-/** The `<progress>` value and maximum. Only a download with an official size has them. */
+/** The `<progress>` value and maximum. Only a download with a known size (official, or a trusted `Content-Length`, #157) has them. */
 export function coreProgressValue(progress?: CoreUpdateProgress | null): { value: number; max: number } | undefined {
   if (progress?.phase !== 'downloading' || !progress.total || progress.total <= 0) return undefined
   return { value: Math.min(progress.received, progress.total), max: progress.total }
@@ -29,7 +29,7 @@ const MEGABYTE = 1024 * 1024
 
 /**
  * The downloaded size as a message and its values, for example `23.4 / 52.7 MB`.
- * Without an official size only the downloaded amount is shown, never a percentage.
+ * Without a known size only the downloaded amount is shown, never a percentage.
  */
 export function coreProgressBytes(progress: CoreUpdateProgress | null | undefined, locale: string):
   { id: MessageId; values: Record<string, string> } | undefined {

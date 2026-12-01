@@ -167,7 +167,7 @@ fn finish_scratch(
         download_command(&mojang_url, agent, &scratch_mojang)?,
         &scratch_mojang,
         &context.sha256,
-        size.map(|total| (Some(total), &report_mojang as &dyn Fn(u64, Option<u64>))),
+        Some((size, &report_mojang as &dyn Fn(u64, Option<u64>))),
     )?;
     // Windows cannot rename a directory while its no-delete guard is live.
     drop(guard);
@@ -261,7 +261,7 @@ pub(super) fn prepare(
             download_command(url, &agent, &scratch_server)?,
             &scratch_server,
             &profile.sha256,
-            size.map(|total| (Some(total), &report_core as &dyn Fn(u64, Option<u64>))),
+            Some((size, &report_core as &dyn Fn(u64, Option<u64>))),
         )?;
         finish_scratch(root, &scratch, guard, profile, &agent, progress)
     })();
@@ -308,8 +308,17 @@ pub(super) fn prepare_purpur(
         let guard = batch_import::hold_directories(root, &scratch)?;
         let scratch_server = scratch.join("server.jar");
         progress(CreationPhase::DownloadingCore);
-        // The API states no size, so the dialog shows an indeterminate bar.
-        complete_download(download_command(&url, &agent, &scratch_server)?, &scratch_server, md5, None)?;
+        // The API states no size; the response's `Content-Length` sizes the bar
+        // when it is trusted, else the dialog keeps an indeterminate bar (#157).
+        let report_core = |received, total: Option<u64>| if let Some(total) = total {
+            progress(CreationPhase::CoreBytes { received, total })
+        };
+        complete_download(
+            download_command(&url, &agent, &scratch_server)?,
+            &scratch_server,
+            md5,
+            Some((None, &report_core as &dyn Fn(u64, Option<u64>))),
+        )?;
         let profile = CoreProfile { sha256: content_revision::file_revision(&scratch_server)?, ..profile.clone() };
         let _lock = command_lock(root, &format!("download-{}.lock", profile.sha256), false)?;
         let directory = download_directory(root, &profile)?;

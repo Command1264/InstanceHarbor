@@ -782,7 +782,7 @@ Purpur 沒有穩定頻道，改用官方 API（`api.purpurmc.org/v2/purpur`）�
 畫面顯示「最新成功建置」。確認畫面固定顯示要取得的 Build。確認後會重新核對該 Build 仍在官方清單，
 下載核心與配套 Mojang JAR，驗證後才登記：Paper 與 Folia 核對 SHA-256；Purpur 核對官方 MD5，
 與核心更新使用同一份 API 解析與下載核對，下載後算出 SHA-256 並記入登記，之後的核心檢查與共用核心都改用 SHA-256（#144）。
-Purpur 的 API 不提供檔案大小，下載時顯示不定進度條。核心依 SHA-256 存在 `staging/download-<SHA-256>`；
+Purpur 的 API 不提供檔案大小，下載時以 HTTP 回應的 `Content-Length` 顯示百分比；回應沒有可信的 `Content-Length` 時顯示不定進度條（#157）。核心依 SHA-256 存在 `staging/download-<SHA-256>`；
 Purpur 下載前只知道 MD5，所以資料夾內另存 `purpur.md5`；之後建立同一個 build 時依這份紀錄找到資料夾，核對核心的 SHA-256 與 MD5 後直接使用，不再下載。
 這份紀錄只用來找資料夾，核對不符時回報 `CoreDownloadCacheInvalid`。「清除快取」刪除「核心下載暫存」的 `download-<SHA-256>` 時，紀錄隨資料夾一起刪除。
 無可用建置時可另選版本。Spigot 沒有官方下載，仍只能用本機 JAR 建立。
@@ -929,7 +929,10 @@ Manager 重開時先核對已進入替換交易的原請求，已取消的項目
 
 單台核心維護與批次更新都標示目前的階段：核對更新來源、下載核心、使用已下載的核心、核對 SHA-256、備份目前的核心、替換核心。
 下載時，來源提供檔案大小（PaperMC fill API 的 `size`）就顯示有數值的進度條與「已下載 / 總大小」，例如 `23.4 / 52.7 MB`（1 MB 為 1024² 位元組）。
-來源沒有提供大小時退回無限進度條，只顯示已下載的大小，不推算百分比。
+來源沒有提供大小時（例如 Purpur），改用 HTTP 回應的 `Content-Length`（#157）：curl 以 `--dump-header -` 把回應標頭寫到 stdout，
+只採用最後一個完整 `200` 標頭區塊中唯一、介於 1 位元組與下載上限之間的值。這個值只用於顯示進度，不取代 SHA-256／MD5 核對與 `--max-filesize` 上限，
+與實際長度不同也不會讓下載失敗。兩者都沒有時退回無限進度條，只顯示已下載的大小，不推算百分比。
+背景預先下載沒有進度畫面，不受影響。
 
 - **單台**：GUI 以 `core_maintenance_with_progress` 指令執行 `core-install-latest`、`core-install` 與 `core-restore`，階段經 Tauri Channel 即時回報。
 - **批次**：由常駐 Manager 執行。目前項目的階段寫入 `core-batches/<批次 ID>.progress`，`core-batch-list` 讀出後附在執行中項目的 `progress` 欄位。

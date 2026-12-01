@@ -761,7 +761,7 @@ fn confirm(root: &Path, work: &str, raw: &str, progress: &dyn Fn(CreationPhase))
         match checked.assets {
             Assets::Download { mojang_url } => {
                 progress(CreationPhase::DownloadingCore);
-                core_source::publish_downloads(root, &checked.core, mojang_url)?;
+                core_source::publish_downloads(root, &checked.core, mojang_url, progress)?;
             }
             Assets::Official => {
                 global_java::resolve(root, &checked.core)?;

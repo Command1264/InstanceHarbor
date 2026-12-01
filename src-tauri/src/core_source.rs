@@ -933,7 +933,8 @@ pub(super) enum CandidateCache {
     Batch,
 }
 
-/// Reports bytes as `Downloading`. `total` is the official size, when known.
+/// Reports bytes as `Downloading`. `total` is the official size, or the
+/// response's trusted `Content-Length`, when known (#157).
 fn report_download(progress: &dyn Fn(CoreUpdatePhase)) -> impl Fn(u64, Option<u64>) + '_ {
     move |received, total| progress(CoreUpdatePhase::Downloading { received, total })
 }
@@ -1090,7 +1091,8 @@ fn install_purpur(
         None => None,
     };
     let report = report_download(progress);
-    // The API states no size, so the bar shows the downloaded amount only.
+    // The API states no size, so the bar uses the response's `Content-Length`
+    // when it is trusted, else shows the downloaded amount only (#157).
     let fetch = |path: &Path| download_verified_with(&url, agent, path, &md5, None, Some(&report));
     match store {
         Some(store) => install_purpur_stored(
@@ -1454,6 +1456,10 @@ fn download_command(url: &str, agent: &str, output: &Path) -> Result<Command> {
             &MAX_ARTIFACT_BYTES.to_string(),
             "--user-agent",
             agent,
+            // The response headers go to stdout before the status code, so a
+            // download without an official size can still show a total (#157).
+            "--dump-header",
+            "-",
             "--write-out",
             "%{http_code}",
             "--output",
@@ -1476,8 +1482,50 @@ fn download_command(url: &str, agent: &str, output: &Path) -> Result<Command> {
 /// callback that receives `(received, total)`.
 type DownloadProgress<'a> = Option<(Option<u64>, &'a dyn Fn(u64, Option<u64>))>;
 
+/// The `Content-Length` of the last complete `200` header block that curl
+/// dumped, when it is one trusted value within the artifact limit (#157). An
+/// earlier block, such as a proxy's `CONNECT` reply, never counts. The value
+/// only sizes the progress bar: the digest and `--max-filesize` still decide.
+fn header_length(headers: &[u8]) -> Option<u64> {
+    let mut found = None;
+    // Whether a block is open, its status is 200, its size, and whether sizes disagree.
+    let (mut open, mut ok, mut length, mut conflict) = (false, false, None, false);
+    // Only finished lines count; the text after the last line break may still be arriving.
+    for line in headers.split_inclusive(|byte| *byte == b'\n') {
+        let Some(line) = line.strip_suffix(b"\n") else { break };
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.starts_with(b"HTTP/") {
+            open = true;
+            ok = line.split(|byte| *byte == b' ').nth(1) == Some(b"200".as_slice());
+            (length, conflict) = (None, false);
+        } else if !open {
+            continue;
+        } else if line.is_empty() {
+            found = if ok && !conflict { length } else { None };
+            open = false;
+        } else if let Some(value) = line
+            .iter()
+            .position(|byte| *byte == b':')
+            .filter(|colon| line[..*colon].eq_ignore_ascii_case(b"content-length"))
+            .map(|colon| line[colon + 1..].trim_ascii())
+        {
+            let parsed = std::str::from_utf8(value).ok()
+                .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+                .and_then(|text| text.parse::<u64>().ok())
+                .filter(|size| (1..=MAX_ARTIFACT_BYTES).contains(size));
+            match (parsed, length) {
+                (Some(size), None) => length = Some(size),
+                (Some(size), Some(previous)) if size == previous => {}
+                _ => conflict = true,
+            }
+        }
+    }
+    found
+}
+
 /// Runs a download and, with `progress`, reports the bytes written so far.
-/// `total` is the size the official source states. Without one, only the
+/// `total` is the size the official source states. Without one, the response's
+/// `Content-Length` is shown when it is trusted (#157); without either, only the
 /// received bytes are reported, never a guessed total.
 fn complete_download(
     mut command: Command,
@@ -1486,23 +1534,52 @@ fn complete_download(
     progress: DownloadProgress,
 ) -> Result<()> {
     let mut child = command.spawn().map_err(fail)?;
-    // The last reported byte count, so each report is strictly larger.
+    let mut stdout = child.stdout.take().ok_or("CoreDownloadUnverified")?;
+    // 0 until the headers state a trusted size.
+    let announced = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let reader = {
+        let announced = announced.clone();
+        thread::spawn(move || -> io::Result<Vec<u8>> {
+            let mut text = Vec::new();
+            let mut buffer = [0; 1024];
+            loop {
+                let count = stdout.read(&mut buffer)?;
+                if count == 0 {
+                    return Ok(text);
+                }
+                // Headers are small; a reply past this is not read for a size.
+                if text.len() < MAX_BODY as usize {
+                    text.extend_from_slice(&buffer[..count]);
+                    if let Some(size) = header_length(&text) {
+                        announced.store(size, Ordering::Relaxed);
+                    }
+                }
+            }
+        })
+    };
+    let announced_total = || Some(announced.load(Ordering::Relaxed)).filter(|size| *size > 0);
+    // The last report, so each report is strictly larger in bytes or newly sized.
     let mut last = 0;
-    if let Some((total, emit)) = progress {
-        emit(0, total);
+    if let Some((official, emit)) = progress {
+        emit(0, official);
+        let mut last_total = official;
         while child.try_wait().map_err(fail)?.is_none() {
+            let total = official.or_else(announced_total);
             if let Ok(metadata) = fs::metadata(output) {
                 let length = metadata.len();
-                if length > last && total.is_none_or(|total| length < total) {
+                if (length > last || total != last_total) && total.is_none_or(|total| length < total) {
                     emit(length, total);
-                    last = length;
+                    (last, last_total) = (length, total);
                 }
             }
             thread::sleep(Duration::from_millis(100));
         }
     }
-    let reply = child.wait_with_output().map_err(fail)?;
-    if !reply.status.success() || reply.stdout != b"200" {
+    let status = child.wait().map_err(fail)?;
+    let reply = reader.join().map_err(|_| "CoreDownloadUnverified")?.map_err(fail)?;
+    // curl writes the status code after the header block's final line break.
+    let code = reply.rsplit(|byte| *byte == b'\n').next().unwrap_or_default();
+    if !status.success() || code != b"200" {
         return Err("CoreDownloadUnverified".into());
     }
     // `expected` is a SHA-256, or for Purpur the official MD5 (#41).
@@ -1514,11 +1591,13 @@ fn complete_download(
     if observed != expected {
         return Err("CoreArtifactDigestMismatch".into());
     }
-    if let Some((total, emit)) = progress {
+    if let Some((official, emit)) = progress {
         let length = fs::metadata(output).map_err(fail)?.len();
-        if total.is_some_and(|total| length != total) {
+        if official.is_some_and(|total| length != total) {
             return Err("CoreArtifactSizeMismatch".into());
         }
+        // A `Content-Length` only labels the bar, so a different length is not an error.
+        let total = official.or_else(|| announced_total().filter(|size| *size == length));
         if length > last || total.is_some() {
             emit(length, total);
         }
@@ -1566,7 +1645,12 @@ pub(super) fn download_directory(root: &Path, profile: &CoreProfile) -> Result<P
     Ok(child_directory(root, "staging")?.join(format!("download-{}",profile.sha256)))
 }
 
-pub(super) fn publish_downloads(root: &Path, profile: &CoreProfile, mojang_url: &str) -> Result<()> {
+pub(super) fn publish_downloads(
+    root: &Path,
+    profile: &CoreProfile,
+    mojang_url: &str,
+    progress: &dyn Fn(CreationPhase),
+) -> Result<()> {
     let staging = child_directory(root, "staging")?;
     let directory = download_directory(root, profile)?;
     let expected_mojang = profile.mojang_sha256().ok_or("MissingMojangArtifact")?;
@@ -1603,8 +1687,16 @@ pub(super) fn publish_downloads(root: &Path, profile: &CoreProfile, mojang_url: 
     let server = scratch.join("server.jar");
     let mojang = scratch.join("mojang.jar");
     let outcome = (|| {
-        download_verified(url, &agent, &server, &profile.sha256)?;
-        download_verified(mojang_url, &agent, &mojang, expected_mojang)?;
+        // Each bar uses the official size, else the response's `Content-Length` (#157).
+        let report_core = |received, total: Option<u64>| if let Some(total) = total {
+            progress(CreationPhase::CoreBytes { received, total })
+        };
+        download_verified_with(url, &agent, &server, &profile.sha256, build.size, Some(&report_core))?;
+        progress(CreationPhase::DownloadingMojang);
+        let report_mojang = |received, total: Option<u64>| if let Some(total) = total {
+            progress(CreationPhase::MojangBytes { received, total })
+        };
+        download_verified_with(mojang_url, &agent, &mojang, expected_mojang, None, Some(&report_mojang))?;
         fs::rename(&scratch, &directory).map_err(fail)
     })();
     if outcome.is_err() {
@@ -1738,6 +1830,100 @@ mod tests {
             assert!(totals.len() > 2, "{totals:?}");
             assert!(totals.windows(2).all(|pair| pair[0].0 < pair[1].0));
             assert!(totals.iter().all(|(_, limit)| *limit == total));
+        }
+        server.join().unwrap();
+        fs::remove_dir(&fixture).unwrap();
+    }
+
+    // #157: only a single, in-range `Content-Length` of the final `200` block sizes the bar.
+    #[test]
+    fn header_length_trusts_only_the_final_successful_block() {
+        assert_eq!(header_length(b"HTTP/1.1 200 OK\r\nContent-Length: 1234\r\n\r\n"), Some(1234));
+        assert_eq!(header_length(b"HTTP/2 200\r\ncontent-length: 1234\r\n\r\n"), Some(1234));
+        // The block is used only once it is complete.
+        assert_eq!(header_length(b"HTTP/1.1 200 OK\r\nContent-Length: 1234\r\n"), None);
+        assert_eq!(header_length(b"HTTP/1.1 200 OK\r\n\r\n"), None);
+        assert_eq!(header_length(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n"), None);
+        // A proxy's CONNECT reply comes first and never sizes the download.
+        assert_eq!(header_length(
+            b"HTTP/1.1 200 Connection established\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 77\r\n\r\n"), Some(77));
+        assert_eq!(header_length(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 77\r\n\r\nHTTP/1.1 302 Found\r\n\r\n"), None);
+        // Untrusted values fall back to the received amount only.
+        for value in ["0", "-1", "12 34", "abc", "+5", "", "99999999999999999999999"] {
+            let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {value}\r\n\r\n");
+            assert_eq!(header_length(headers.as_bytes()), None, "{value}");
+        }
+        let over = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", MAX_ARTIFACT_BYTES + 1);
+        assert_eq!(header_length(over.as_bytes()), None);
+        assert_eq!(header_length(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n"), None);
+        assert_eq!(header_length(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n"), Some(5));
+    }
+
+    // #157: a Purpur-style download (no official size, MD5 expected) shows the
+    // response's `Content-Length`, completes without one, and still rejects a wrong MD5.
+    #[test]
+    fn isolated_curl_sizes_an_unsized_download_by_its_content_length() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let chunk = [b'p'; 32 * 1024];
+        let fixture = std::env::temp_dir().join(format!("ih-purpur-download-{}-{}", std::process::id(), clock()));
+        fs::create_dir(&fixture).unwrap();
+        let fixture = safe_directory(&fixture).unwrap();
+        let sample = fixture.join("sample.jar");
+        fs::write(&sample, chunk.repeat(3)).unwrap();
+        let md5 = content_revision::file_md5(&sample).unwrap();
+        fs::remove_file(&sample).unwrap();
+        // Whether the reply states Content-Length, and the expected MD5.
+        let cases = [(true, md5.clone()), (false, md5), (true, "0".repeat(32))];
+
+        let server = thread::spawn(move || {
+            for sized in [true, false, true] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut request = [0; 4096];
+                assert!(stream.read(&mut request).unwrap() > 0);
+                if sized {
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", chunk.len() * 3).unwrap();
+                } else {
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").unwrap();
+                }
+                for _ in 0..3 {
+                    stream.write_all(&chunk).unwrap();
+                    thread::sleep(Duration::from_millis(220));
+                }
+            }
+        });
+        let length = (chunk.len() * 3) as u64;
+        for (index, (sized, expected)) in cases.iter().enumerate() {
+            let output = fixture.join(format!("{index}.jar"));
+            let mut command = download_command(&format!("http://{address}/jar"), "InstanceHarbor/test", &output).unwrap();
+            // Only the test transport accepts plain HTTP, bound to this ephemeral loopback listener.
+            command.args(["--proto", "=http", "--noproxy", "*"]);
+            let received = std::cell::RefCell::new(Vec::new());
+            let report = |bytes, limit| received.borrow_mut().push((bytes, limit));
+            let result = complete_download(command, &output, expected, Some((None, &report as &dyn Fn(u64, Option<u64>))));
+            if output.exists() {
+                fs::remove_file(&output).unwrap();
+            }
+            let totals = received.into_inner();
+            if index == 2 {
+                assert_eq!(result.err().as_deref(), Some("CoreArtifactDigestMismatch"));
+                continue;
+            }
+            result.unwrap();
+            assert_eq!(totals.first(), Some(&(0, None)));
+            assert!(totals.windows(2).all(|pair| pair[0].0 <= pair[1].0), "{totals:?}");
+            if *sized {
+                assert_eq!(totals.last(), Some(&(length, Some(length))));
+                // The size is shown while bytes are still arriving, not only at the end.
+                assert!(totals.iter().any(|(bytes, limit)| *limit == Some(length) && *bytes < length), "{totals:?}");
+                assert!(totals.iter().all(|(_, limit)| limit.is_none_or(|limit| limit == length)));
+            } else {
+                assert_eq!(totals.last(), Some(&(length, None)));
+                assert!(totals.iter().all(|(_, limit)| limit.is_none()), "{totals:?}");
+                assert!(totals.len() > 2, "{totals:?}");
+            }
         }
         server.join().unwrap();
         fs::remove_dir(&fixture).unwrap();
