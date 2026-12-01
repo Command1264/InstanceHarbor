@@ -1,9 +1,9 @@
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$BinaryDirectory,
     [Parameter(Mandatory)][string]$Core,
     [Parameter(Mandatory)][string]$Mojang,
-    [Parameter(Mandatory)][string]$Java,
     [ValidateSet('Paper263', 'Folia2612')][string]$Profile = 'Paper263'
 )
 $ErrorActionPreference = 'Stop'
@@ -37,7 +37,7 @@ $listener.Stop()
 $manifest = [ordered]@{
     task = 'windows-world-live'; profile = $Profile; workspace = $root; instance = $name; port = $port
     cli = $cli; cliSha256 = $binaryHash; core = $Core; coreSha256 = $coreHash
-    mojang = $Mojang; mojangSha256 = $mojangHash; java = $Java
+    mojang = $Mojang; mojangSha256 = $mojangHash
     lifecycle = 'Batch 1 isolated detached runtime. Normal stop each owned run; verify port released.'
 }
 $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $task 'manifest.json')
@@ -80,7 +80,14 @@ function Invoke-Change([string]$WorkId, [string]$Run, [string]$Key, [string]$Val
 }
 
 Invoke-Ih init | Out-Null
-Invoke-Ih create $name create-world-live $Java "$port" $Core $Mojang | Out-Null
+# `create` reads a local core with the Mojang JAR beside it (#144).
+$inputs = Join-Path $task 'inputs'
+New-Item -ItemType Directory -Path $inputs | Out-Null
+Copy-Item -LiteralPath $Core -Destination (Join-Path $inputs 'server.jar')
+Copy-Item -LiteralPath $Mojang -Destination (Join-Path $inputs 'mojang.jar')
+$draft = @{ name = $name; port = $port; source = @{ kind = 'local'; path = (Join-Path $inputs 'server.jar') } } | ConvertTo-Json -Compress
+$preview = Invoke-Ih create-preview $draft
+Invoke-Ih create-confirm create-world-live ($preview.confirmation | ConvertTo-Json -Depth 10 -Compress) | Out-Null
 $active = $null
 try {
     $active = Invoke-Ih start $name start-world-live

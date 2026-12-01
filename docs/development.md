@@ -1,4 +1,4 @@
-# InstanceHarbor Windows 1.3.0
+# InstanceHarbor Windows 1.4.0
 
 新候選使用 `packaging/build-product.ps1` 建置並核對內嵌 Vite 資產；`scripts/launch-product.ps1` 只開啟本次已核對的隔離 Agent 工作區。
 
@@ -147,10 +147,10 @@ repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.h
 
 | 腳本 | 驗證內容 | 必要輸入與注意事項 |
 | --- | --- | --- |
-| `verify-agent-profile.ps1` | Agent 建服設定檔：準備、啟動、Manager 連線與未知設定檔的拒絕 | Paper 26.3、Mojang 依賴、Spigot、LuckPerms 與舊版 LuckPerms JAR |
-| `verify-agent-rebuild.ps1` | 以新版核心重建 Agent 實例並封存原始資料 | Java、新舊 Paper、Vanilla、LuckPerms JAR |
-| `verify-core-prefetch.ps1` | 核心檢查更新、安裝最新版與還原 | Java、Paper JAR、Mojang 依賴；`-Contact` 是查詢官方 API 時附上的聯絡資訊，會連線到 PaperMC |
-| `verify-world-live.ps1` | 綁定目前 run 的即時世界變更 | Paper 26.3 或 Folia 26.1.2（`-Profile`）、Mojang 依賴、Java |
+| `verify-agent-profile.ps1` | Agent 建服設定組：以 `create` 建立、自動連接埠、重送、啟動、Manager 連線與錯誤設定組的拒絕 | Paper 26.3、Mojang 依賴、Spigot、LuckPerms 與舊版 LuckPerms JAR |
+| `verify-agent-rebuild.ps1` | 以 `create` 的 `replace` 用新版核心重建 Agent 實例並封存原始資料 | 新舊 Paper、Vanilla、LuckPerms JAR |
+| `verify-core-prefetch.ps1` | 核心檢查更新、安裝最新版與還原 | Paper JAR、Mojang 依賴；`-Contact` 是查詢官方 API 時附上的聯絡資訊，會連線到 PaperMC |
+| `verify-world-live.ps1` | 綁定目前 run 的即時世界變更 | Paper 26.3 或 Folia 26.1.2（`-Profile`）、Mojang 依賴 |
 | `verify-batch-import.ps1 -ManagementFolders` | 新增管理資料夾：原生資料夾選擇器、預覽、回條與逐列導覽 | Java、Paper、Mojang、Velocity 與 Paper 依賴；呼叫同資料夾的 `verify-batch-import-window.mjs` 與 `verify-management-folder-picker.ps1`。不加 `-ManagementFolders` 的模式操作已移除的批次匯入對話框，目前無法通過 |
 | `verify-native-console.ps1 -Mode Fixture` | 原生後台視窗（xterm）的顯示與輸入；先核對 `-Runtime` 的 ConPTY 雜湊 | 證據資料夾必須是 `.evidence/native-console-<id>`；呼叫 `verify-resident-manager.ps1 -PrepareOnly` 與 `verify-native-console-window.mjs`。`-Mode Paper` 依賴已不存在的 `verify-resident-paper.ps1`，目前無法使用。已知問題：fixture 輸出 `Done` 後狀態沒有轉為 Listening，腳本在等待 150 秒後以 `ConPTY server not ready` 失敗 |
 | `verify-resident-manager.ps1` | 常駐 Manager、批次作業與故障注入（`-Fault`、`-MissingReceipt`、`-BatchLifecycle`） | 以 `tests/controlled-server.rs` 編譯測試替身，不需要伺服器 JAR；`-BatchLifecycle` 載入同資料夾的 `verify-batch-lifecycle.ps1` |
@@ -403,6 +403,26 @@ GUI 不常駐：每次從系統匣或捷徑開啟都是冷啟動（新程序、�
   | 淺色 | 冷啟動 | 0／10 | 0／10 |
   | 淺色 | ✕ 後由系統匣重開 | 0／10 | 0／10 |
 
+## 應用程式設定的分頁
+
+「應用程式設定」的側欄依分組排列（#151），每組上方顯示組名，窄視窗時每組的分頁排成一列：
+
+| 分組 | 分頁 |
+|---|---|
+| 一般 | 語言與外觀 |
+| 伺服器預設 | Java 與 JVM、初始化預設、測試管理員 |
+| 伺服器資料夾與核心 | 伺服器資料夾、伺服器核心 |
+| 維護 | 清除快取 |
+| 關於 | 關於與更新 |
+
+選中的分頁字體加粗，側欄寬度依最寬的粗體名稱決定（至少 155px），所以選取分頁不會改變名稱的換行。
+
+「伺服器資料夾」上半部是「管理資料夾」（掃描的允許與排除路徑，`scan-policy.json`），下半部是「新伺服器」
+（新伺服器的預設位置，`creation-defaults.json`）。兩塊共用頁尾的「還原變更」與「儲存設定」，與其他分頁相同：
+「儲存設定」只寫入有修改的那一塊。管理資料夾有修改時，先顯示「確認管理範圍變更」，按「取消」則兩塊都不儲存；
+確認後先儲存管理資料夾，再儲存預設位置。預設位置儲存失敗時，頁尾顯示「管理資料夾已儲存，新伺服器的預設位置仍在草稿中」，
+預設位置保留草稿，可修正後再按一次。分組與合併只改畫面位置，設定檔格式不變。
+
 ## 介面語言
 
 - 「應用程式設定」→「介面語言」的選項依序為「跟隨系統」、English、繁體中文。預設為「跟隨系統」，沒有語言設定的舊偏好設定也視為跟隨系統。
@@ -587,8 +607,8 @@ ZIP 目錄記錄每個項目的 CRC，任一項目內容改變都會使目錄改
 - **啟動**：Host 以「允許讀取與刪除檔名、不允許寫入」開啟核心，直到 Java 結束。所以 A、B 共用同一份、B 執行中時，已停止的 A 仍可更新（只改 A 的檔名），而執行中的核心任何人都無法改寫。
   核心是共用檔（檔名超過一個）時，啟動前核對 SHA-256 與登記相同，不符就拒絕啟動（`SharedCoreDigestMismatch`）。
 - **使用中的判斷**：Windows Restart Manager 會把「透過另一個檔名開著同一份檔案」的程序也算進去。刪除伺服器資料與匯入檢查核心是否使用中時，共用檔（檔名超過一個）不計入其他已登記實例目前仍存活的 Host 與 Java；這個資料夾自己的執行與其他程序仍會擋下（`CoreInUse`）。
-- **畫面**：詳細面板顯示「共用核心：N 台使用同一份」，N 是共用檔的檔名數量減去共用區自己那一個。
-- **清理**：檔名只剩共用區自己那一個、而且沒有程序開啟的檔案視為未使用，可在「清除快取」刪除。
+- **畫面**：詳細面板顯示「共用核心：N 台使用同一份」。N 只計算伺服器清單中的伺服器：已登記、未移除管理、在管理範圍內，而且核心檔就是這份共用檔（#156）。共用檔的其他檔名另外說明，不計入 N：在 `agent-rebuild-archives/` 底下的顯示「另有 M 份在重建封存中」（`replace` 重建時整個舊資料夾連同核心移入封存）；其餘的顯示「另有 M 份在伺服器清單以外的資料夾」，例如移除管理後保留的資料夾。`history/` 只放執行紀錄，不含核心檔。檔名以 `FindFirstFileNameW` 列出，只讀取，不改動共用檔或封存。工作區位於資料夾掛載點（非磁碟機代號），或系統不允許列出檔名時（例如由 MSIX 套件化程式啟動、受檔案系統虛擬化影響的程序會得到 os error 50），總數照常計算，封存中的檔名改算在「伺服器清單以外的資料夾」。
+- **清理**：「清除快取」列出沒有伺服器清單中的伺服器使用的共用檔，定義與詳細面板相同。只剩共用區自己那一個檔名、而且沒有程序開啟時可以刪除。還有重建封存或其他資料夾的檔名時列為「保留」，說明各有幾份、刪除這些檔案前無法釋放空間，不會刪除。有登記讀不到時，有其他檔名的共用檔一律不列出。
 - 舊的隱藏實驗 `shared-core.enabled`（啟動時另外複製到 `shared-core/`）已移除；既有工作區留下的 `shared-core` 資料夾不再使用，可以手動刪除。
 
 #### Spigot 更新檢查（只檢查）
@@ -672,9 +692,9 @@ ihctl WORKSPACE adopt NAME REQUEST_ID JAVA_EXE
 
 `delete-server` 的第二個參數是確認用的實例名稱，必須與第一個完全相同。
 
-## 全域 Java 與建立實例
+## Java 與 JVM、新伺服器的預設位置
 
-「應用程式設定」的 Java 預設自動挑選與已核對核心相容的本機版本，也可以儲存指定的 `java.exe`。
+「應用程式設定 → Java 與 JVM」的 Java 預設自動挑選與已核對核心相容的本機版本，也可以儲存指定的 `java.exe`。
 模式與手動路徑各自保留。切到自動時，路徑欄仍可查看，切回手動時才能編輯或選擇檔案。
 新建實例及管理資料夾自動登記的實例會繼承全域設定。已儲存的單台 Java 路徑優先，
 清空可繼承實例的 Java 路徑會恢復繼承。變更於下次啟動生效。
@@ -686,7 +706,7 @@ ihctl WORKSPACE adopt NAME REQUEST_ID JAVA_EXE
 搜尋資料夾最多可新增 16 筆。自訂搜尋從指定目錄依深度往下找 JDK，包括同一根目錄的直接安裝與 mise 安裝。
 最多深入六層，每個根目錄走訪最多 32,768 筆目錄項目，單一目錄最多檢查 1,024 筆，且略過連結目錄。每次最多探測 32 個自訂候選，
 並依實際執行檔路徑去重。
-全域 Java 的「查看搜尋結果」在兩種模式都可使用。清單以唯讀方式顯示目前搜尋範圍，包含未儲存草稿。
+「Java 與 JVM」的「查看搜尋結果」在兩種模式都可使用。清單以唯讀方式顯示目前搜尋範圍，包含未儲存草稿。
 「從已安裝的 Java 選擇」在自動模式可見並停用。切到手動模式即可從目前搜尋範圍挑選版本並填入草稿。
 搜尋範圍變更後會在背景預先探索。兩個視窗共用符合目前草稿的結果，快速連續修改時合併為最後一次搜尋。
 開啟視窗時若目前範圍還未有結果，清單位置會顯示不定進度長條。「重新探索」可手動更新。
@@ -699,11 +719,47 @@ ihctl WORKSPACE adopt NAME REQUEST_ID JAVA_EXE
 先前驗收版儲存的排除值只供讀取舊格式，新版 Java 搜尋會忽略其內容。
 
 自動模式依已核對的核心類型與 Minecraft 版本，從已安裝的相容 Java 主版本挑選較新的穩定版本。
-建立預覽會顯示建議主版本。官方下載建立在找不到相容 Java 時保留草稿，並提示檢查全域 Java。一般登記後缺少相容 Java 的實例可在實例設定手選。
+建立預覽會顯示建議主版本。官方下載建立在找不到相容 Java 時保留草稿，並提示到「應用程式設定 → Java 與 JVM」檢查。一般登記後缺少相容 Java 的實例可在實例設定手選。
 啟動前重新核對核心和 Java，每次成功派工會在工作階段記錄使用的執行檔。已儲存的實例手動路徑優先。
 Windows 預設 mise 搜尋使用帳戶本身的 Local AppData。隔離日誌的位置可獨立指定。明確設定的 `MISE_DATA_DIR` 仍優先。
 
-建立實例時指定名稱、Port、上層資料夾及核心來源。上層資料夾預設帶入「應用程式設定 → 建立實例」的「新伺服器的預設位置」，未設定時是工作區的 `instances`，每次建立仍可修改。
+**記憶體與 JVM 參數的繼承（#150）**
+
+「應用程式設定 → Java 與 JVM」下方的「記憶體與 JVM 參數」設定全域的最小記憶體、最大記憶體、垃圾回收器與 JVM 旗標。
+伺服器啟動時，每個欄位依下列順序決定實際值：
+
+1. 「實例設定 → Java 與 JVM」有填的值。
+2. 實例留空時，使用全域值。
+3. 全域也留空時，使用內建預設：最小 256 MiB、最大 1024 MiB、由 Java 選擇垃圾回收器、沒有額外旗標。
+
+JVM 旗標是一整組：實例有填任何一行，就整組取代全域旗標，不與全域旗標合併。
+實例畫面在每個欄位下方顯示實際值與來源（「使用實例設定」「沿用全域」「內建預設」），
+欄位旁的按鈕「沿用全域」清空該欄位；區塊下方的「下次啟動使用」列出合併後的 JVM 參數。
+留空的欄位無法明確指定「由 Java 選擇」或「沒有旗標」來蓋過全域值，需要時請改全域值或在實例填入明確的值。
+
+- 全域值變更後，各伺服器在下次啟動時套用；執行中的伺服器不受影響。
+- 全域值本身要能與內建預設組成有效設定，例如只設定全域最小記憶體 2048 MiB 會被拒絕，因為內建最大記憶體是 1024 MiB。
+- 實例設定的儲存、「核對 Java 與 JVM 參數」與啟動前核對都使用合併後的值。最小記憶體大於最大記憶體時，
+  錯誤訊息列出兩個值與各自的來源，例如「最小記憶體 2048 MiB（實例設定）大於最大記憶體 1024 MiB（全域）」；
+  Java 無法以這組參數啟動時，訊息列出合併後的參數。
+- 啟動時，啟動前核對把合併後的參數寫入 run 資料夾的 `launch-jvm.json`，Host 以同一份參數啟動 Java，
+  所以核對與實際命令列一致。
+- 設定組的「記憶體與 JVM 參數」留空的欄位，套用後該伺服器的欄位也會清空，改為沿用全域值。
+- 既有工作區不轉換資料：原本留空的實例欄位直接沿用全域值；沒有全域值時，行為與 1.3.0 相同。
+
+全域值存在工作區的 `global-jvm.json`（例如 `{"minMib": null, "maxMib": 2048, "gc": "g1", "advanced": ["-XX:MaxGCPauseMillis=100"]}`），
+不放進 `global-java.json` 或 `preferences.json`：1.3.0 讀這兩個檔案時拒絕不認識的欄位，新增欄位會讓回退後的 1.3.0 無法讀取設定。
+1.3.0 不讀 `global-jvm.json`，回退後伺服器以 1.3.0 的方式啟動（實例留空的欄位使用內建預設），
+重新使用新版時讀回原設定。指令列可用下列命令讀寫全域值（`save` 需要讀取時取得的 `revision`）：
+
+```powershell
+ihctl WORKSPACE global-jvm-settings
+ihctl WORKSPACE save-global-jvm-settings '{"minMib":null,"maxMib":2048,"gc":"g1","advanced":[],"revision":"<revision>"}'
+```
+
+`ihctl WORKSPACE java-check NAME DRAFT` 的回應包含 `arguments`，即合併後會放在命令列的 JVM 參數。
+
+建立實例時指定名稱、Port、上層資料夾及核心來源。上層資料夾預設帶入「應用程式設定 → 伺服器資料夾」的「新伺服器的預設位置」，未設定時是工作區的 `instances`，每次建立仍可修改。
 預設位置可選的資料夾與管理資料夾相同：工作區 `instances` 或其子目錄，或工作區以外的本機資料夾；工作區的其他資料夾、包含工作區的上層資料夾、磁碟根目錄與 UNC 路徑會被拒絕並保留原設定。按「使用預設位置」後儲存即清除設定。
 變更只影響之後的建立，已存在的伺服器不會搬動。設定存在工作區的 `creation-defaults.json`（例如 `{"parent": "D:\\Servers"}`，清除後為 `{}`）。
 舊版（1.1.0 以前）不讀這個檔案，回退後照舊使用 `instances`，重新使用新版時讀回原設定。
@@ -721,13 +777,19 @@ Windows 預設 mise 搜尋使用帳戶本身的 Local AppData。隔離日誌的�
 本機模式只指定核心 JAR，需要的 Mojang JAR 會在核心旁及已知的工作區快取中以 SHA-256 核對。
 資料夾與檔案欄使用各自的 Windows 選取器，預設位置依相鄰欄位決定。
 
-Paper 與 Folia 各自列出官方 Minecraft 正式版本。選版後核對該版本最新的穩定建置。
-確認畫面固定顯示要取得的 Build。確認後會重新核對該 Build 仍在官方穩定清單，
-下載核心與配套 Mojang JAR，驗證 SHA-256 後才登記。無穩定建置時可另選版本。
+Paper、Folia 與 Purpur 各自列出官方 Minecraft 正式版本。Paper 與 Folia 選版後核對該版本最新的穩定建置；
+Purpur 沒有穩定頻道，改用官方 API（`api.purpurmc.org/v2/purpur`）中該版本最新、`result` 為 `SUCCESS` 的建置，
+畫面顯示「最新成功建置」。確認畫面固定顯示要取得的 Build。確認後會重新核對該 Build 仍在官方清單，
+下載核心與配套 Mojang JAR，驗證後才登記：Paper 與 Folia 核對 SHA-256；Purpur 核對官方 MD5，
+與核心更新使用同一份 API 解析與下載核對，下載後算出 SHA-256 並記入登記，之後的核心檢查與共用核心都改用 SHA-256（#144）。
+Purpur 的 API 不提供檔案大小，下載時以 HTTP 回應的 `Content-Length` 顯示百分比；回應沒有可信的 `Content-Length` 時顯示不定進度條（#157）。核心依 SHA-256 存在 `staging/download-<SHA-256>`；
+Purpur 下載前只知道 MD5，所以資料夾內另存 `purpur.md5`；之後建立同一個 build 時依這份紀錄找到資料夾，核對核心的 SHA-256 與 MD5 後直接使用，不再下載。
+這份紀錄只用來找資料夾，核對不符時回報 `CoreDownloadCacheInvalid`。「清除快取」刪除「核心下載暫存」的 `download-<SHA-256>` 時，紀錄隨資料夾一起刪除。
+無可用建置時可另選版本。Spigot 沒有官方下載，仍只能用本機 JAR 建立。
 這個版本若有已核對的初始化對應，會沿用工作區預設。其他版本使用核心預設，保留 loopback、
 指定連接埠、正版驗證及停用 RCON 的基本設定。
 
-開啟 GUI 時會載入 WebView 中最後成功取得的公開版本資料，再查 Paper 與 Folia，
+開啟 GUI 時會載入 WebView 中最後成功取得的公開版本資料，再查 Paper、Folia 與 Purpur，
 每 30 分鐘刷新版本與當前選取的建置。等待時保留同一選擇的快取。當選擇器可見且尚未取得
 結果時，慢速請求才顯示不定進度條。版本快取供顯示，建立時仍須與官方來源核對。
 
@@ -867,7 +929,10 @@ Manager 重開時先核對已進入替換交易的原請求，已取消的項目
 
 單台核心維護與批次更新都標示目前的階段：核對更新來源、下載核心、使用已下載的核心、核對 SHA-256、備份目前的核心、替換核心。
 下載時，來源提供檔案大小（PaperMC fill API 的 `size`）就顯示有數值的進度條與「已下載 / 總大小」，例如 `23.4 / 52.7 MB`（1 MB 為 1024² 位元組）。
-來源沒有提供大小時退回無限進度條，只顯示已下載的大小，不推算百分比。
+來源沒有提供大小時（例如 Purpur），改用 HTTP 回應的 `Content-Length`（#157）：curl 以 `--dump-header -` 把回應標頭寫到 stdout，
+只採用最後一個完整 `200` 標頭區塊中唯一、介於 1 位元組與下載上限之間的值。這個值只用於顯示進度，不取代 SHA-256／MD5 核對與 `--max-filesize` 上限，
+與實際長度不同也不會讓下載失敗。兩者都沒有時退回無限進度條，只顯示已下載的大小，不推算百分比。
+背景預先下載沒有進度畫面，不受影響。
 
 - **單台**：GUI 以 `core_maintenance_with_progress` 指令執行 `core-install-latest`、`core-install` 與 `core-restore`，階段經 Tauri Channel 即時回報。
 - **批次**：由常駐 Manager 執行。目前項目的階段寫入 `core-batches/<批次 ID>.progress`，`core-batch-list` 讀出後附在執行中項目的 `progress` 欄位。
@@ -877,50 +942,121 @@ Manager 重開時先核對已進入替換交易的原請求，已取消的項目
 操作紀錄預設隱藏 90 天前已結案資料，
 保留原始紀錄及結果未確認的工作。
 
-### 從 PowerShell 準備測服
+### 從 PowerShell 建立伺服器
 
-`ihctl.exe <workspace> prepare <managed-id> <request-id> <request-json>` 在已初始化的工作區準備一台測服並保持停止。
-請求 JSON 包含 `audience`（`Human` 或 `Agent`）、`project`、`instance`、`java`、`port`、`coreJar`、
-`permissionJar`、視核心而定的 `mojangJar`，以及專案插件的 `pluginJar` 與 `pluginSha256`。
-`worldType` 可選 `Flat` 或 `Normal`，預設 `Flat`。共用 Lobby 省略專案插件欄位。
-`managed-id` 是 2.0 管理清單識別碼，`instance` 是實際目錄名稱及 Human 的預定路由名稱。
-Human 新建核對已登記的名稱及連接埠，並保存在 `instances/Human/<project>/<instance>`。
-Agent 建立要求獨立指定用途及空閒連接埠，使用 `instances/Agent/<project>/<instance>`。
-`testAdministrators` 可選 `true` 或 `false`：省略時 Human 授予已設定的測試管理員，Agent 不授權。
-授權時依設定的開關寫入 LuckPerms 資料與 `ops.json`，內容與 GUI 建立相同，`prepare.json` 另記錄 `testAdministrators` 人數。
-既有 `create` 及一般匯入保留原入口。
+Agent 與腳本用兩個指令建立伺服器，流程、檢查與工作紀錄都和 GUI 的「建立實例」相同（#144）：
 
-使用同一個 `managed-id`、Agent 專案、實例名稱和連接埠，並在 `prepare` 請求加入
-`"replace": true`，可明確重建由 2.0 `prepare` 建立的 Agent 測服。逐台正常停止後才可重建。
-程式先核對舊實例與新素材，再封存原資料夾、登記與最後工作階段。完成時新副本保持停止。
-封存位於工作區的 `agent-rebuild-archives/<request-id>`，回覆包含封存路徑。Human、一般匯入和
-無法核對原身分的實例不能使用此入口。
+1. `ihctl.exe <workspace> create-preview <draft-json>`：預覽，不寫入任何資料。回覆就是 GUI 確認畫面的內容
+   （`target` 完整目的地、`core`、`javaMajor`、管理資料夾選項與會一起登記的伺服器），另加 `preparation`（測試準備，見下節）、
+   `replace`（是否重建）與 `confirmation`。
+2. `ihctl.exe <workspace> create-confirm <request-id> <confirmation-json>`：把預覽回覆的 `confirmation` 原樣傳回，
+   下載核心（官方來源時）並建立。`request-id` 只用小寫英數與連字號。
 
-重建發布途中中斷時，請以原請求 ID 和完全相同的 JSON 重試。待完成的交易會阻擋這台實例的啟動及相關寫入。
-若重建尚未進入發布就失敗，原目錄保持原狀。若收到 `ResultUnconfirmed` 且沒有待發布紀錄，
-可保留原 staging 供調查，在確認原實例仍完整後用新請求 ID 再試。
+草稿（`draft-json`）欄位：
 
-成功回傳原工作 ID。重送相同請求時沿用原 ID，不同內容使用相同請求 ID 會被拒絕。
-有未完成紀錄時回報 `ResultUnconfirmed` 並保留 staging 供核對。新建流程不配置 Velocity 路由。
+| 欄位 | 必填 | 說明 |
+| --- | --- | --- |
+| `name` | 是 | 實例名稱，也是資料夾名稱，規則與 GUI 相同 |
+| `port` | 是 | 伺服器連接埠，須未被其他實例登記且目前空閒；使用 `profile` 時可省略 |
+| `parent` | 否 | 已存在的上層資料夾（不存在時回報 `ScanDirectoryUnavailable`）；省略時用「新伺服器的預設位置」，未設定時是工作區的 `instances` |
+| `source` | 是 | `{"kind":"official","family":"PAPER"｜"FOLIA"｜"PURPUR","minecraft":"26.3"}`，或 `{"kind":"local","path":"<核心 JAR>"}`；使用 `profile` 時可省略 |
+| `testAdministrators` | 否 | `true` 或 `false`；省略時依 GUI 的預設（`instances/Agent` 底下不授權） |
+| `managementFolder` | 否 | `{"kind":"parent"}`（預設）、`{"kind":"none"}` 或 `{"kind":"folder","path":"<目的地或其上層>"}` |
+| `permissionJar` | 否 | 測試權限插件：已釘選雜湊的 LuckPerms Bukkit JAR 完整路徑（只支援 Spigot、Paper、Folia） |
+| `pluginJar`、`pluginSha256` | 否 | 專案插件 JAR 的完整路徑與 SHA-256，兩個欄位一起填；安裝為 `plugins/project-plugin.jar` |
+| `worldType` | 否 | `Flat` 或 `Normal`；省略時沿用初始化設定的世界類型 |
+| `profile` | 否 | Agent 設定組，見「Agent 建服設定組」 |
+| `replace` | 否 | `true` 時重建同名的 Agent 測服，見「重建 Agent 測服」 |
 
-#### Agent 建服設定檔
+- 官方來源省略 `build` 時，預覽填入該版本最新的穩定建置（Purpur 為最新成功建置）與它的 SHA-256（Purpur 為官方 MD5）。
+  也可以自己帶入 `build` 與 `sha256`（Paper、Folia）或 `md5`（Purpur），不是最新建置時回報 `CreationPreviewChanged`。
+- Spigot 沒有官方下載，用 `{"kind":"local"}` 指定已核對的 BuildTools 產物；需要的 Mojang JAR 在核心旁（`mojang.jar` 或
+  `mojang_<版本>.jar`）及工作區快取中以 SHA-256 尋找。本機核心只接受內建核對清單中的雜湊。
+- 新伺服器使用「應用程式設定」的全域 Java，依核心版本自動選擇；官方來源在確認時找不到相符的 Java 會回報 `AutoJavaUnavailable`。
+- 確認時重新檢查整份預覽。工作區、連接埠、官方建置或要重建的登記在預覽後有變動時回報 `CreationPreviewChanged`，重新預覽即可。
+- 用同一個 `request-id` 與相同的 `confirmation` 重送會讀回第一次的結果（`replayed: true`），內容不同則回報 `RequestConflict`。
+  建立中斷時，用同一個指令重送就會續做。GUI 與 CLI 寫入同一種工作紀錄，所以中斷的建立在兩邊都會阻擋同名實例的其他寫入。
+  `ihctl.exe <workspace> create-recover <request-id>` 只用請求 ID 也能續做。
+- Agent 測試把 `parent` 指向隔離工作區的 `instances/Agent/<project>`，不要指向 Human 伺服器的資料夾。
+  Human 伺服器也用同樣的兩個指令建立，名稱與連接埠不受其他限制。
 
-新建 Agent 實例可以傳入 `profile`，讓 `prepare` 選擇已安裝的 Java 並核對工作區內的固定素材。不填 `port` 或填 `0` 時，管理端選擇空閒的 loopback 埠，並在工作區的埠登記鎖內再次核對。回覆包含實際埠、Java 路徑、核心雜湊、設定檔與原工作 ID。
-
-| `profile` | 核心 | Java | `<workspace>/profile-assets/<profile>/` |
-| --- | --- | --- | --- |
-| `paper-26.3` | Paper 26.3 build 205 | 25 | `server.jar`、同版 `mojang.jar`、LuckPerms Bukkit 5.5.85 命名為 `luckperms.jar` |
-| `spigot-1.8.8` | Spigot 1.8.8 已核對 BuildTools 產物 | 8 | `server.jar`、LuckPerms Bukkit 5.4.145 命名為 `luckperms.jar` |
-
-素材目錄由呼叫端事先放入已核對的檔案。設定檔不下載核心或安裝 Java；找不到素材或相符 Java 時拒絕。此入口適用新建 Agent，Human、重建及手動指定 JAR 仍用既有契約。非 Lobby 的實例仍須帶入已核對的 `pluginJar` 和 `pluginSha256`。
+下列範例需要 PowerShell 7.3 以上；Windows PowerShell 5.1 傳給原生程式的 JSON 會遺失引號。
 
 ```powershell
-$spec = '{"audience":"Agent","project":"Lobby","instance":"paper-agent","profile":"paper-26.3"}'
-& $ihctl $workspace prepare paper-agent prepare-paper-agent $spec
+$draft = @{
+    name = 'purpur-agent'; port = $port; parent = 'instances/Agent/Lobby'
+    source = @{ kind = 'official'; family = 'PURPUR'; minecraft = '26.3' }
+} | ConvertTo-Json -Compress
+$preview = & $ihctl $workspace create-preview $draft | ConvertFrom-Json
+$preview.target
+$confirmation = $preview.confirmation | ConvertTo-Json -Depth 8 -Compress
+& $ihctl $workspace create-confirm create-purpur-agent $confirmation
+```
+
+### Agent 測服的測試準備
+
+草稿加入任一個測試準備欄位（`permissionJar`、`pluginJar`／`pluginSha256`、`worldType`、`profile`）時，建立流程另外：
+
+- 安裝測試權限插件與專案插件，安裝前核對 SHA-256；設定世界類型（`Flat` 使用固定的平坦地形）。
+- 在伺服器資料夾寫入 `prepare.json`，記錄用途（目的地在 `instances/Agent` 底下為 `Agent`，其他為 `Human`）、
+  專案（上層資料夾名稱）、實例名稱、連接埠、核心、世界類型、插件雜湊、測試管理員人數、設定組與請求 ID。
+  診斷、重建與舊版都讀這份紀錄。
+- 目的地在 `instances/Agent` 底下時，`server.properties` 從內建預設值產生，不套用工作區的初始化設定，避免測試結果受設定影響。
+- 同時要求測試管理員與 `permissionJar` 時，LuckPerms 資料寫在這份插件旁，不另外需要工作區的 LuckPerms 下載。
+
+預覽回覆的 `preparation` 列出 `permissionSha256`、`pluginSha256`、`worldType` 與 `profile`。
+
+```powershell
+$draft = @{
+    name = 'lobby-agent'; port = $port; parent = 'instances/Agent/Lobby'
+    source = @{ kind = 'local'; path = $paperJar }
+    permissionJar = $luckPermsJar; pluginJar = $pluginJar; pluginSha256 = $pluginSha256
+    worldType = 'Flat'; testAdministrators = $true
+} | ConvertTo-Json -Compress
+```
+
+#### Agent 建服設定組
+
+`profile` 使用工作區 `profile-assets/<profile>/` 內事先放好的固定檔案。`create-preview` 補上草稿省略的欄位：
+`source` 改為設定組的 `server.jar`、`permissionJar` 改為設定組的 `luckperms.jar`；`port` 省略或為 `0` 時選一個空閒的
+loopback 埠（重建時沿用已登記的埠）。補上的值會出現在 `confirmation`，確認時在工作區的埠登記鎖內再次核對。
+核心雜湊與設定組不符時回報 `AgentProfileCoreMismatch`；素材目錄不存在時回報 `AgentProfileAssetsUnavailable`。
+
+| `profile` | 核心 | `<workspace>/profile-assets/<profile>/` |
+| --- | --- | --- |
+| `paper-26.3` | Paper 26.3 build 205 | `server.jar`、同版 `mojang.jar`、LuckPerms Bukkit 5.5.85 命名為 `luckperms.jar` |
+| `spigot-1.8.8` | Spigot 1.8.8 已核對 BuildTools 產物 | `server.jar`、LuckPerms Bukkit 5.4.145 命名為 `luckperms.jar` |
+
+設定組不下載核心或安裝 Java；Java 與其他新伺服器一樣用全域 Java。
+
+```powershell
+$draft = '{"name":"paper-agent","parent":"instances/Agent/Lobby","profile":"paper-26.3"}'
+$preview = & $ihctl $workspace create-preview $draft | ConvertFrom-Json
+$preview.confirmation.draft.port
+& $ihctl $workspace create-confirm create-paper-agent ($preview.confirmation | ConvertTo-Json -Depth 8 -Compress)
 & $ihctl $workspace agent-list
 ```
 
-新實例保持停止。用相同請求 ID 和原 JSON 重試，可讀回首次解析的結果。發布資料夾或登記中斷時，原請求會核對當時保存的素材與身分後繼續。尚未完成暫存的請求回報 `ResultUnconfirmed`，保留暫存供核對。若外部程序已占用保留的埠，待埠釋放後用原請求重試。
+#### 重建 Agent 測服
+
+草稿加入 `"replace": true`，並使用與原測服相同的 `name`、`parent` 與 `port`，可以就地重建一台 Agent 測服。
+只接受 `instances/Agent` 底下、有 `prepare.json`（用途 `Agent`、識別碼與名稱相同）的已停止伺服器；
+Human 伺服器、一般匯入與無法核對原身分的實例不能重建（`AgentRebuildRequiresAgentFolder`、
+`AgentRebuildRequiresPreparedInstance`、`AgentRebuildIdentityChanged`）。執行中時回報 `InstanceNotConfirmedStopped`。
+
+- 程式先核對舊實例與新素材，再封存原資料夾、登記與最後的工作階段。完成時新副本保持停止，沿用原登記的 JVM、計時與自動重啟設定。
+- 封存位於工作區的 `agent-rebuild-archives/<request-id>`，回覆包含封存路徑（`archive`）。
+- 重建發布途中中斷時，用同一個 `request-id` 與相同的 `confirmation` 重送（或 `create-recover <request-id>`）即可續做。
+  待完成的交易會阻擋這台實例的啟動及相關寫入。若重建尚未進入發布就失敗，原資料夾保持原狀。
+- 收到 `ResultUnconfirmed` 且沒有待發布紀錄時，代表重建在登記交易前中斷：原測服不變，`staging` 保留給調查，
+  確認原實例完整後用新的請求 ID 再試。
+
+#### 舊版 `prepare` 與依位置傳值的 `create`
+
+1.4.0 移除 `prepare` 與依位置傳值的 `create`（#144），Human 伺服器也不再需要登記名稱與連接埠。呼叫這兩個指令會回報 `CommandRemoved`。
+已由 `prepare` 建立的伺服器與它的 `prepare.json` 照常讀取，也可以用上一節的 `replace` 重建。
+升級前由 `prepare` 開始、尚未完成的重建或設定組建立，以 `ihctl.exe <workspace> create-recover <原請求 ID>` 續做。
+回退到 1.3.0 時，舊版照常讀取新版建立的登記與 `prepare.json`。
 
 #### Agent 資料夾清冊
 
@@ -972,7 +1108,7 @@ Setup 每次執行都先檢查 WebView2 Runtime（登錄的版本號與該版本
 缺少時提示後結束，不會留下沒有視窗的背景程序。
 這個提示不需 GUI 啟動即可決定語言：先唯讀讀取將使用的工作區 `preferences.json` 的語言設定；
 設為「跟隨系統」或讀不到時，看 Windows 顯示語言，繁體中文（台灣、香港、澳門）顯示繁中，其他一律英文。
-Setup 的對話框用同一條系統語言規則。
+Setup 用同一條規則決定語言選擇的預設值（見下面的「語言選擇與完成頁」）。
 已安裝時，Setup 比較版本：較舊時詢問是否更新，相同時詢問是否修復（重新安裝程式檔案），
 較新時預設拒絕並詢問是否確定退回舊版。工作區資料一律保留；InstanceHarbor 仍在執行時，Setup 不替換檔案。
 使用者取消時退出碼為 4。
@@ -1013,7 +1149,8 @@ Windows WebView2 與伺服器所需的 Java 由電腦提供。
   需要所有使用者範圍時，Setup 以 `runas` 重新啟動自己並等待那份 Setup 結束，再以它的退出碼結束。
   使用者拒絕 UAC 時不做任何變更，退出碼為 4；無法提升權限時退出碼為 2。範圍頁在沒有系統管理員權限時，
   「下一步」按鈕顯示 UAC 盾牌圖示；提升權限的那份 Setup 從資料夾頁繼續。
-  以系統管理員權限執行的 Setup 不會用系統管理員權限開啟 InstanceHarbor：等待頁的「開啟 InstanceHarbor」改由 Explorer 開啟「開始」捷徑。
+  以系統管理員權限執行的 Setup 不會用系統管理員權限開啟 InstanceHarbor：等待頁的「開啟 InstanceHarbor」改由 Explorer 開啟「開始」捷徑；
+  完成頁的「啟動 InstanceHarbor」見「語言選擇與完成頁」。
 - 資料夾必須是本機磁碟上的完整路徑，不能是磁碟根目錄、相對路徑或網路資料夾；已有任何檔案（包含隱藏檔）的資料夾一律拒絕，
   所以解除安裝只刪除 Setup 安裝的檔案，之後才加入的檔案與資料夾會保留。
   - 只為目前使用者：拒絕 `Program Files`、`Program Files (x86)` 與 Windows 資料夾（即使 Setup 有系統管理員權限），
@@ -1029,32 +1166,59 @@ Windows WebView2 與伺服器所需的 Java 由電腦提供。
   Setup 無法讀取或關閉其他使用者的程式，只能等它們結束。
 - 靜默安裝參數：`/S` 靜默；`/CurrentUser` 或 `/AllUsers` 指定新安裝的範圍（兩者同時使用時拒絕）；`/D=<資料夾>` 指定新安裝的資料夾，
   必須是最後一個參數且不加引號；不是完整路徑的 `/D=` 會被 NSIS 本身忽略，Setup 改用該範圍的預設資料夾。例如 `InstanceHarbor-<版本>-windows-x64-setup.exe /S /AllUsers /D=D:\Apps\InstanceHarbor`。
-  更新時可以省略範圍與資料夾；指定時必須與已登記的相同。`/Elevated` 與 `/Continue` 只供 Setup 提升權限時內部使用。
+  更新時可以省略範圍與資料夾；指定時必須與已登記的相同。`/Elevated`、`/Continue` 與 `/Lang=` 只供 Setup 提升權限時內部使用。
 - 解除安裝程式依自己所在的資料夾核對 `HKCU` 或 `HKLM` 的登錄；所有使用者範圍沒有系統管理員權限時，同樣以 UAC 重新啟動自己。
+
+#### 語言選擇與完成頁（#149、#148）
+
+- 每次互動執行 Setup（新安裝、更新、修復與降級）都先顯示語言選擇對話框（NSIS 內建的 LangDLL），選項為 English 與繁體中文，不記住上次的選擇。
+  預設值依 Windows 顯示語言：繁體中文（zh-TW、zh-HK、zh-MO）預設繁體中文，其他一律 English。按「取消」時不做任何變更，退出碼為 4。
+  `/S` 不顯示對話框，直接用預設規則。
+- 選擇的語言套用到所有頁面與訊息框。NSIS 在 `.onInit` 結束後才把 `$LANGUAGE` 套用到訊息，所以 `.onInit` 只決定語言；
+  互動執行時，架構、WebView2、範圍與版本的檢查和詢問（`Prepare`）改在 `.onGUIInit` 執行，靜默執行時仍在 `.onInit` 執行。
+  提升權限的那份 Setup 由 `/Lang=<語言 ID>` 沿用第一份的選擇，不再詢問。
+- 解除安裝程式不詢問語言，依同一條 Windows 顯示語言規則顯示頁面（其訊息框目前只有英文）。
+- 安裝完成後顯示完成頁，標題與說明依這次是新安裝、更新、修復或降級而不同，並有預設勾選的「啟動 InstanceHarbor」。
+  按「完成」時勾選才啟動 InstanceHarbor（`--stable-default`，與「開始」捷徑相同），未勾選只結束 Setup，退出碼都是 0。
+  安裝中途失敗時不顯示完成頁。`/S` 不顯示完成頁，也不啟動 InstanceHarbor。
+- 啟動 InstanceHarbor 時不讓它繼承系統管理員權限：
+  - 沒有系統管理員權限的 Setup（只為目前使用者安裝）直接啟動安裝資料夾的 `InstanceHarbor.exe`。
+  - 經 UAC 提升權限的那份 Setup 不自己啟動，以內部退出碼 6 結束；等待它的第一份 Setup 以登入使用者的一般權限，
+    啟動 `HKLM` 登錄的安裝資料夾中的 `InstanceHarbor.exe`，再以退出碼 0 結束。一般使用者以另一位系統管理員帳密核准 UAC 時，也由原使用者啟動。
+  - 使用者自己以系統管理員身分執行的 Setup（例如「以系統管理員身分執行」，沒有第一份 Setup 可以代為啟動）改由 Explorer 開啟「開始」捷徑，
+    與等待頁的「開啟 InstanceHarbor」相同。
+- GUI 的自動更新（#65）啟動 Setup 時沒有參數，所以更新結束時保持勾選即可回到 InstanceHarbor。
 
 驗證方式：
 
+- `src/console-runtime.test.mjs` 檢查語言對話框、`.onInit` 不顯示訊息框、`/Lang=` 傳遞與完成頁的啟動方式。
 - `tests/verify-windows-setup-version.ps1 -Compiler <makensis.exe>` 一併編譯 `tests/windows-setup-scope.nsi`，在主機上檢查範圍決策與資料夾規則
   （只在暫存資料夾建立與刪除資料夾，Program Files 與 Windows 資料夾在寫入前就被拒絕）。
 - `tests/acceptance/verify-windows-setup-scope.ps1` 是 Windows Sandbox 驗收，**不在主機安裝任何東西**。它以 `packaging/pack-windows-setup.ps1`
   從已核對的 ZIP 建立 Setup，另以同一份檔案建立下一個修補版號的 Setup，寫出 `.wsb` 並啟動 Sandbox，最後列出 PASS／FAIL：
 
   ```powershell
-  ./tests/acceptance/verify-windows-setup-scope.ps1 -Compiler <makensis.exe> -Package <ZIP> -PackageSha256 <SHA-256> -FakeServer <controlled-server.exe> -SandboxFix <含 Install-CjkFonts.ps1 的資料夾> -Evidence <新資料夾>
+  ./tests/acceptance/verify-windows-setup-scope.ps1 -Compiler <makensis.exe> -Package <ZIP> -PackageSha256 <SHA-256> -FakeServer <controlled-server.exe> -SandboxFix <含 Install-CjkFonts.ps1 的資料夾> -PreviousSetup <已發布的 -setup.exe> -Evidence <新資料夾>
   ```
 
   `-SandboxFix` 是維護者的 Sandbox 修正資料夾（繁中字型連結與可用的 WebView2），唯讀對映到 Sandbox 的 `C:\CjkSetup`，
-  並在登入時先執行它。`-OnlyUac` 只跑下面的第二階段；`-OnlyExtra` 只跑英文介面、UAC 按「否」與一般使用者這幾組案例
-  （與 `-OnlyUac` 一起使用時只跑後兩組）。
+  並在登入時先執行它。`-PreviousSetup` 是已發布的 Setup（例如 1.3.0，先核對它與 GitHub release 公布的 SHA-256），用來驗證從該版更新；
+  省略時這幾個案例記為 SKIP。`-OnlyUac` 只跑下面的第二階段；`-OnlyExtra` 只跑英文介面、UAC 按「否」與一般使用者這幾組案例
+  （與 `-OnlyUac` 一起使用時只跑後兩組）；`-OnlyFinish` 只跑兩個階段的語言選擇與完成頁案例。
 
   `-FakeServer` 是 `tests/controlled-server.rs` 編譯出的測試替身（見 `tests/acceptance/verify-resident-manager.ps1`）。Sandbox 沒有 Visual C++ 執行階段，必須以 `rustc --edition 2021 -C target-feature=+crt-static tests/controlled-server.rs -o <資料夾>\java.exe` 靜態連結編譯；動態連結的替身在 Sandbox 內無法啟動，伺服器相關案例會以 `JavaProbeFailed` 失敗。
   Sandbox 帳號預設是已提升權限的系統管理員，UAC 關閉；第一階段在這個狀態驗證兩種範圍的安裝、修復、更新、降級、執行中等待、
-  其他使用者占用、資料夾規則、互動頁面與解除安裝；最後以**只有英文**的測試用 Setup 核對範圍頁、資料夾頁、等待頁與錯誤訊息的英文文字。
-  這份 Setup 由腳本在 `-Evidence` 內複製 `windows-setup.nsi`、移除繁中字串後編譯，只供測試、不會發布。
-  只改語言判斷不夠：`.onInit` 裡的訊息（修復或更新的詢問、範圍衝突）使用 NSIS 啟動時自行選的語言，不是 `.onInit` 設定的 `$LANGUAGE`。
+  其他使用者占用、資料夾規則、互動頁面與解除安裝；每個互動 Setup 都先回答語言對話框，安裝後經過完成頁。
+  語言與完成頁案例：Sandbox 顯示繁體中文時預設選繁體中文，另以三份測試用 Setup（腳本在 `-Evidence` 內把讀取顯示語言的那一行
+  換成 en-US、zh-HK、zh-CN 後編譯，只供測試、不會發布）核對其他顯示語言的預設值；選 English 後歡迎頁、範圍頁、更新詢問與完成頁都是英文，
+  預設繁中時修復詢問與完成頁是繁中；完成頁勾選時按「完成」會啟動 InstanceHarbor，未勾選不啟動；`/S` 不顯示對話框與完成頁、不啟動；
+  有 `-PreviousSetup` 時，從該版在 InstanceHarbor 開著時以 CreateProcess（與 GUI 更新相同）更新，完成後重新開啟。
+  最後選 English 核對範圍頁、資料夾頁、等待頁與錯誤訊息的英文文字。
   接著腳本開啟 UAC 並重開 Sandbox，第二階段以 medium integrity 執行：
   一般權限的目前使用者安裝、經 UAC 的所有使用者安裝（先設為不詢問直接提升）、以 CreateProcess 啟動的更新、解除安裝、
-  範圍頁提升權限後由資料夾頁接續，再改為需要確認：UAC 確認視窗出現，由已提升的小幫手結束確認視窗（「無法以系統管理員權限啟動」、退出碼 2）。
+  範圍頁提升權限後由資料夾頁接續；完成頁案例確認目前使用者安裝、經範圍頁的所有使用者安裝與從 `-PreviousSetup` 更新所有使用者安裝後，
+  啟動的 InstanceHarbor 都不是 elevated（權杖 `TokenElevation` 為 0、medium integrity），提升權限的那份 Setup 沿用選擇的語言
+  （已提升權限的視窗不接受 medium 程序的操作，由已提升的小幫手代按，記錄在 `run.log` 的 `elevated driver`）。再改為需要確認：UAC 確認視窗出現，由已提升的小幫手結束確認視窗（「無法以系統管理員權限啟動」、退出碼 2）。
   之後腳本以這個工作階段 `winlogon.exe` 的 SYSTEM 權杖啟動 SYSTEM 小幫手（`C:\ih-agent`）：UAC 確認視窗以 SYSTEM 執行，
   只有同等級的程序能按它的按鈕。小幫手以 UI Automation 按「否」（Windows 回傳 `ERROR_CANCELLED`：中英文都顯示「沒有取得確認」，
   互動時留在範圍頁，靜默時退出碼 4），也記錄確認視窗的文字。接著以一般使用者帳號（以帳密啟動的程序）執行 Setup：

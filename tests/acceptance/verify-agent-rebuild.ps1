@@ -1,8 +1,8 @@
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Evidence,
     [Parameter(Mandatory)][string]$BinaryDirectory,
-    [Parameter(Mandatory)][string]$Java,
     [Parameter(Mandatory)][string]$OldPaper,
     [Parameter(Mandatory)][string]$NewPaper,
     [Parameter(Mandatory)][string]$Vanilla,
@@ -36,6 +36,19 @@ function Check([bool]$Value, [string]$Label) {
     if (!$Value) { throw "Failed check $Label" }
     $checks.Add($Label)
 }
+# A local core is read with the Mojang JAR beside it, so each build gets its own input folder.
+function Input-Core([string]$Label, [string]$Core) {
+    $folder = Join-Path $Evidence "inputs/$Label"
+    $null = [IO.Directory]::CreateDirectory($folder)
+    Copy-Item -LiteralPath $Core -Destination (Join-Path $folder 'server.jar')
+    Copy-Item -LiteralPath $Vanilla -Destination (Join-Path $folder 'mojang.jar')
+    Join-Path $folder 'server.jar'
+}
+function Draft { $draft | ConvertTo-Json -Depth 4 -Compress }
+function Preview([string]$ExpectedError) { Ih @('create-preview',(Draft)) $ExpectedError }
+function Confirm([string]$Request, $Preview) {
+    Ih @('create-confirm',$Request,($Preview.confirmation | ConvertTo-Json -Depth 10 -Compress))
+}
 function Wait-Ready([string]$ExpectedRun) {
     $until = [datetime]::UtcNow.AddSeconds(180)
     do {
@@ -61,44 +74,50 @@ New-Item -ItemType Directory -Path $Evidence | Out-Null
 $socket=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 $socket.Start()
 try { $port=$socket.LocalEndpoint.Port } finally { $socket.Stop() }
-$payload = [ordered]@{
-    audience='Agent';project='Lobby';instance=$name;java=$Java;port=$port
-    coreJar=$OldPaper;mojangJar=$Vanilla;permissionJar=$LuckPerms
+$oldInput = Input-Core 'old' $OldPaper
+$newInput = Input-Core 'new' $NewPaper
+$draft = [ordered]@{
+    name=$name; parent='instances/Agent/Lobby'; port=$port
+    source=@{kind='local';path=$oldInput}; permissionJar=$LuckPerms; worldType='Flat'
 }
-function Raw { $payload | ConvertTo-Json -Depth 4 -Compress }
 try {
     Ih @('init') | Out-Null
-    $policy = (Get-FileHash -LiteralPath (Join-Path $root 'scan-policy.json')).Hash
-    Ih @('prepare',$name,'create-original',(Raw)) | Out-Null
+    $null = [IO.Directory]::CreateDirectory((Join-Path $root 'instances/Agent/Lobby'))
+    $null = [IO.Directory]::CreateDirectory((Join-Path $root 'instances/Agent/Other'))
+    Confirm 'create-original' (Preview) | Out-Null
     $created = $true
-    $payload.coreJar = $NewPaper
-    Ih @('prepare',$name,'no-replace',(Raw)) 'AlreadyManaged'
-    $payload.replace = $true
-    $payload.audience = 'Human'
-    Ih @('prepare',$name,'wrong-audience',(Raw)) 'HumanInstancesCannotBeRebuilt'
-    $payload.audience = 'Agent'
-    $payload.instance = 'another-directory'
-    Ih @('prepare',$name,'wrong-target',(Raw)) 'AgentRebuildIdentityChanged'
-    $payload.instance = $name
-    $payload.coreJar = Join-Path $root 'missing.jar'
-    Ih @('prepare',$name,'invalid-source',(Raw)) 'InvalidPrepareArtifact|os error'
-    $payload.coreJar = $NewPaper
+    $policy = (Get-FileHash -LiteralPath (Join-Path $root 'scan-policy.json')).Hash
+    $draft.source.path = $newInput
+    Preview 'InstanceExists'
+    $draft.replace = $true
+    $draft.parent = 'instances'
+    Preview 'AgentRebuildRequiresAgentFolder'
+    $draft.parent = 'instances/Agent/Other'
+    Preview 'AgentRebuildIdentityChanged'
+    $draft.parent = 'instances/Agent/Lobby'
+    $draft.port = $port + 1
+    Preview 'AgentRebuildIdentityChanged'
+    $draft.port = $port
+    $draft.source.path = Join-Path $root 'missing.jar'
+    Preview 'InvalidLocalCreationCore'
+    $draft.source.path = $newInput
     Check ((Get-FileHash -LiteralPath (Join-Path $target 'server.jar')).Hash -eq $oldCore) 'Refusals leave the original JAR intact'
 
     $original = Ih @('start',$name,'launch-original')
     Wait-Ready $original.run.id
-    Ih @('prepare',$name,'while-running',(Raw)) 'InstanceNotConfirmedStopped|InstanceDirectoryInUse'
+    Preview 'InstanceNotConfirmedStopped|InstanceDirectoryInUse'
     Check ((Ih @('status',$name)).run.id -eq $original.run.id) 'Running original remains online after refusal'
     Stop-OwnPaper
     $world = Join-Path $target 'world/level.dat'
     $worldHash = (Get-FileHash -LiteralPath $world).Hash
     $oldConfig = (Get-FileHash -LiteralPath (Join-Path $target 'server.properties')).Hash
     $oldRegistry = Get-Content -LiteralPath (Join-Path $root "registry/$name.json") -Raw | ConvertFrom-Json
-    $raw = Raw
-    $success = Ih @('prepare',$name,'replace-original',$raw)
-    $same = Ih @('prepare',$name,'replace-original',$raw)
+    $preview = Preview
+    Check ($preview.replace -and $preview.preparation.permissionSha256) 'Rebuild preview names the replacement and its permission plugin'
+    $success = Confirm 'replace-original' $preview
+    $same = Confirm 'replace-original' $preview
     Check ($success.state -eq 'Stopped' -and $same.replayed -and $same.archive -eq $success.archive) 'Replacement publishes once and returns the same archive on retry'
-    Ih @('prepare',$name,'replace-original',($raw+' ')) 'RequestConflict'
+    Ih @('create-confirm','replace-original',(($preview.confirmation | ConvertTo-Json -Depth 10 -Compress)+' ')) 'RequestConflict'
     $archive = Join-Path $root 'agent-rebuild-archives/replace-original'
     $old = Join-Path $archive 'instance'
     Check ((Get-FileHash -LiteralPath (Join-Path $old 'world/level.dat')).Hash -eq $worldHash -and
@@ -108,6 +127,8 @@ try {
     $archivedRegistration = Get-Content -LiteralPath (Join-Path $archive 'registration.json') -Raw | ConvertFrom-Json
     Check ($archivedRun.id -eq $original.run.id -and $archivedRegistration.port -eq $oldRegistry.port) 'Archive preserves the former registration and run identity'
     Check (!(Test-Path -LiteralPath $world) -and (Get-FileHash -LiteralPath (Join-Path $target 'server.jar')).Hash -eq $newCore) 'Replacement is a fresh Paper generation'
+    $record = Get-Content -LiteralPath (Join-Path $target 'prepare.json') -Raw | ConvertFrom-Json
+    Check ($record.audience -eq 'Agent' -and $record.requestId -eq 'replace-original' -and $record.core.sha256 -eq $newCore) 'Replacement records the new request and core'
     $ready = Ih @('status',$name)
     Check ($ready.state -eq 'Stopped' -and !$ready.run -and $ready.port -eq $port) 'Replacement keeps the port and stays stopped with no previous run'
 

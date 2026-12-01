@@ -10,6 +10,10 @@ const ALLOWED_ALWAYS_VISIBLE = [
   "SettingsPage.vue: {{ t('settings.javaCheckHelp') }}",
   "SettingsPage.vue: {{ t('settings.restartScheduleHelp') }}",
   "SettingsPage.vue: {{ t('settingsPage.jvmFlagsHelp') }}",
+  // Instance flags replace the global flags instead of adding to them (#150); this decides what to type.
+  "SettingsPage.vue: {{ t('settingsPage.jvmFlagsReplaceHelp') }} {{ t('settingsPage.jvmFlagsHelp') }}",
+  // Global memory and JVM options change every server that leaves a field empty, at its next start (#150).
+  "SettingsPage.vue: {{ t('settingsPage.globalJvmHelp') }}",
   "SettingsPage.vue: {{ world?.profile ? coreFamilyName(world.profile.family) + ' ' + world.profile.version : t('settingsPage.worldProfilePending') }}",
   "SettingsPage.vue: {{ t('settingsPage.worldApplyNotice') }}",
   "SettingsPage.vue: {{ t('settingsPage.yamlChangedFiles') }}",
@@ -40,6 +44,8 @@ const ALLOWED_ALWAYS_VISIBLE = [
   "components/ManagementFolderDialog.vue: {{ t('management.summary', { selected: selectedCount, excluded: excluded.length, blocked: pendingRows.length, }) }}",
   // Applying a settings profile copies settings once; the user needs that before choosing (#36).
   "components/SettingsProfileDialog.vue: {{ t('profiles.applyHint') }}",
+  // Applying a profile with empty memory fields switches those servers to the global values (#150).
+  "components/SettingsProfileDialog.vue: {{ t('profiles.jvmInheritHint') }}",
   "components/WorldLiveControls.vue: {{ t('components.worldTime.unsupportedHelp') }} {{ t('components.worldTime.notReadyHelp') }} {{ t('components.worldTime.readyHelp') }}",
 ]
 

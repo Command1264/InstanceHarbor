@@ -3,6 +3,7 @@ import { tr, type LanguagePreference, type MessageId, type TimeFormat } from './
 import type { SelectionColorPreference } from './theme'
 import type { ConsoleChoice } from './console-tier.ts'
 import { javaStartErrorId } from './java-start-error.ts'
+import { jvmErrorText } from './jvm-inheritance.ts'
 import type { CoreUpdateProgress } from './core-progress.ts'
 import type { RegistryIssue, StateIssue } from './registry-issues.ts'
 export { consoleFallbackReason, consoleSummary, type ConsoleChoice, type ConsolePlan } from './console-tier.ts'
@@ -24,7 +25,7 @@ export interface Instance {
   stateIssue?: StateIssue
   run?: { id: string; java: { pid: number }; host: { pid: number } }
 }
-export interface CoreIdentity { state: 'known' | 'unknown'; family?: string; minecraft?: string; build?: string; label?: string; reason?: string; unverified?: boolean; offline?: boolean; /** #62: instances naming the same shared core file. */ sharedUsers?: number }
+export interface CoreIdentity { state: 'known' | 'unknown'; family?: string; minecraft?: string; build?: string; label?: string; reason?: string; unverified?: boolean; offline?: boolean; /** #62, #156: servers in the list using the same shared core file. */ sharedUsers?: number; /** #156: its names in rebuild archives. */ sharedArchived?: number; /** #156: its names in other folders. */ sharedElsewhere?: number }
 export interface InstanceMeta { name: string; java: string; port: number; path: string; core?: CoreIdentity; managementDiscovered?: boolean }
 export interface Preferences { theme: 'system' | 'light' | 'dark'; pins: string[]; selectionColor?: SelectionColorPreference; selectionOpacity?: number; language?: LanguagePreference; pathSeparator?: 'forward' | 'native'; timeFormat?: TimeFormat; consoleTitleTemplate?: string; corePrefetch?: boolean; fastOpen?: boolean }
 export interface PreferencesSnapshot { preferences: Preferences; revision: string }
@@ -130,6 +131,8 @@ const stateMessageIds: Record<string, MessageId> = {
 export function stateName(state: string) { return Object.hasOwn(stateMessageIds, state) ? tr(stateMessageIds[state]) : state }
 const actionMessageIds: Record<string, MessageId> = {
   create: 'manager.action.create',
+  // The GUI's and the CLI's creation job (#144).
+  'gui-create-confirm': 'manager.action.create',
   import: 'manager.action.import',
   'import-batch': 'manager.action.importBatch',
   start: 'manager.action.start',
@@ -258,6 +261,8 @@ export function errorText(error: unknown) {
   if (raw.includes('CoreMaintenancePending')) return tr('manager.error.coreMaintenancePending')
   if (raw.includes('CoreArtifactChanged')) return tr('manager.error.coreArtifactChanged')
   if (raw.includes('InvalidAutoRestartPolicy')) return tr('manager.error.invalidAutoRestartPolicy')
+  const jvm = jvmErrorText(raw, tr)
+  if (jvm) return jvm
   if (raw.includes('InvalidJvmOption')) return tr('manager.error.invalidJvmOption')
   if (raw.includes('JvmProbeFailed')) return tr('manager.error.jvmProbeFailed')
   if (raw.includes('InvalidJvmMemory')) return tr('manager.error.invalidJvmMemory')
@@ -266,6 +271,8 @@ export function errorText(error: unknown) {
   if (raw.includes('JavaScanDirectoryConflict')) return tr('manager.error.javaScanDirectoryConflict')
   if (raw.includes('AutoJavaUnavailable')) return tr('manager.error.autoJavaUnavailable')
   if (raw.includes('GlobalJavaConflict')) return tr('manager.error.globalJavaConflict')
+  if (raw.includes('GlobalJvmConflict')) return tr('manager.error.globalJvmConflict')
+  if (raw.includes('InvalidGlobalJvmSettings')) return tr('manager.error.invalidGlobalJvmSettings')
   if (raw.includes('CreationDefaultsConflict')) return tr('manager.error.creationDefaultsConflict')
   if (raw.includes('SettingsProfileNameTaken')) return tr('manager.error.settingsProfileNameTaken')
   if (raw.includes('InvalidSettingsProfileName')) return tr('manager.error.invalidSettingsProfileName')

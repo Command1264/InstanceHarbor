@@ -11,8 +11,8 @@ mod deferred_settings;
 #[path = "core_maintenance.rs"]
 mod core_maintenance;
 pub use core_maintenance::CoreUpdatePhase;
-#[path = "prepare.rs"]
-mod prepare;
+#[path = "test_preparation.rs"]
+mod test_preparation;
 #[path = "app_update.rs"]
 mod app_update;
 #[path = "cache_cleanup.rs"]
@@ -82,6 +82,8 @@ mod server_removal;
 mod scan_policy;
 #[path = "global_java.rs"]
 mod global_java;
+#[path = "global_jvm.rs"]
+mod global_jvm;
 #[path = "stop_retry.rs"]
 mod stop_retry;
 #[path = "world_live.rs"]
@@ -113,7 +115,7 @@ fn supported_schema(value: &str) -> bool {
     value == SCHEMA || PREVIOUS_SCHEMAS.contains(&value)
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Jvm {
     min_mib: Option<u32>,
@@ -123,7 +125,7 @@ struct Jvm {
     advanced: Vec<String>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum GarbageCollector {
     G1,
@@ -762,6 +764,29 @@ fn registered_java_present(path: &Path) -> Result<()> {
     }
 }
 
+const LAUNCH_JVM_FILE: &str = "launch-jvm.json";
+
+/// The JVM arguments the start preflight checked. A run folder without the
+/// file (written by an older build) merges the settings again.
+fn chosen_run_jvm(root: &Path, folder: &Path, config: &Instance) -> Result<Vec<String>> {
+    let path = folder.join(LAUNCH_JVM_FILE);
+    if !path.exists() {
+        return global_jvm::effective(root, config.jvm.as_ref())?.arguments();
+    }
+    no_redirect(&path)?;
+    let args: Vec<String> = read(&path)?;
+    if args.len() > 32 || args.iter().any(|arg| !arg.starts_with("-X") || arg.len() > 64 || arg.chars().any(char::is_control)) {
+        return Err("InvalidJvmOption".into());
+    }
+    Ok(args)
+}
+
+/// `JvmProbeFailed` with the arguments Java was probed with, so the message
+/// shows the merged values.
+fn jvm_probe_error(args: &[String], error: &str) -> String {
+    format!("JvmProbeFailed:[{}]:{error}", args.join(" "))
+}
+
 fn chosen_run_java(folder: &Path) -> Result<PathBuf> {
     let path = folder.join("launch-java.json");
     no_redirect(&path)?;
@@ -1172,6 +1197,8 @@ fn checked_import_inner(
     Ok(ImportSource { target, port, retained: existing, explicit_directory, velocity, core_file, address, revision, _lease: lease })
 }
 
+/// `import`: registers an existing server folder. New servers are created
+/// with `create-preview` and `create-confirm` (#144).
 fn provision(root: &Path, arguments: &[String]) -> Result<Value> {
     let created_at = Some((clock() / 1_000_000) as u64);
     let [verb, name, request, input, extra @ ..] = arguments else {
@@ -1180,15 +1207,6 @@ fn provision(root: &Path, arguments: &[String]) -> Result<Value> {
     if !instance_name(name) || !token(request) {
         return Err("InstanceExcludedOrInvalid".into());
     }
-    let mut prepared = if verb == "prepare" {
-        if !extra.is_empty() {
-            return Err("InvalidPrepareRequest".into());
-        }
-        Some(prepare::Request::parse(input)?)
-    } else {
-        None
-    };
-    let replacement = prepared.as_ref().filter(|plan| plan.replace);
     let work = root.join("jobs").join(format!("{request}.json"));
     if work.exists() {
         no_redirect(&work)?;
@@ -1196,34 +1214,14 @@ fn provision(root: &Path, arguments: &[String]) -> Result<Value> {
         if existing.arguments != arguments {
             return Err("RequestConflict".into());
         }
-        if let Some(spec) = replacement {
-            if agent_rebuild::pending(root, name)? {
-                return agent_rebuild::finish(root, name, request, spec, existing);
-            }
-            if existing.complete {
-                let mut result = existing.output.ok_or("ResultUnconfirmed")?;
-                result["replayed"] = json!(true);
-                return Ok(result);
-            }
-        }
-        if let Some(spec) = prepared.as_ref().filter(|spec| spec.profile.is_some()) {
-            return agent_profiles::replay(root, name, request, spec, &work, existing);
-        }
         if !existing.complete {
             return Err("ResultUnconfirmed".into());
         }
         return Ok(json!({"workId":request,"replayed":true}));
     }
     agent_rebuild::assert_idle(root, name)?;
-    if let Some(spec) = replacement {
-        agent_rebuild::preflight(root, name, spec)?;
-    }
-    if let Some(spec) = prepared.as_mut().filter(|spec| spec.profile.is_some()) {
-        agent_profiles::resolve(root, name, spec)?;
-    }
-    let replacement = prepared.as_ref().filter(|plan| plan.replace);
-    let java = java(prepared.as_ref().map_or(input, |request| &request.java))?;
-    let import = match (verb.as_str(), extra) {
+    let java = java(input)?;
+    let source = match (verb.as_str(), extra) {
         ("import", [directory, expected_port, ..]) if extra.len() <= 4 => {
             let directory = Some(directory.as_str()).filter(|value| !value.is_empty());
             let listen_address = extra.get(3).map(String::as_str);
@@ -1233,85 +1231,14 @@ fn provision(root: &Path, arguments: &[String]) -> Result<Value> {
             {
                 return Err("ImportPreviewChanged".into());
             }
-            Some(info)
+            info
         }
-        ("import", [directory]) => Some(checked_import(root, name, Some(directory), None)?),
-        ("import", []) => Some(checked_import(root, name, None, None)?),
-        ("create" | "prepare", _) => None,
+        ("import", [directory]) => checked_import(root, name, Some(directory), None)?,
+        ("import", []) => checked_import(root, name, None, None)?,
         _ => return Err("InvalidProvisionArguments".into()),
     };
-    if import.is_none() && replacement.is_none() && record_path(root, name).exists() {
-        return Err("AlreadyManaged".into());
-    }
-    let retained_jvm = import.as_ref()
-        .and_then(|source| source.retained.as_ref())
-        .and_then(|previous| previous.jvm.clone());
-    let retained_timing = import.as_ref()
-        .and_then(|source| source.retained.as_ref())
-        .and_then(|previous| previous.timing.clone());
-    let target = match (&import, &prepared) {
-        (Some(source), _) => source.target.clone(),
-        (None, Some(request)) => request.target(root),
-        _ => root.join("instances").join(name),
-    };
-    if prepared.is_some() {
-        registration_path_available(root, name, &target)?;
-    }
-    if import.is_none() && !scan_policy::admitted_path(root, name, &target)? {
-        return Err("InstanceExcludedOrInvalid".into());
-    }
-    let create_args;
-    let extra = if let Some(request) = &prepared {
-        create_args = [request.port.to_string(), request.core_jar.clone(), request.mojang_jar.clone().unwrap_or_default()];
-        &create_args[..]
-    } else {
-        extra
-    };
-    let (port, sources) = match (verb.as_str(), extra) {
-        ("create" | "prepare", [port, core] | [port, core, _]) => {
-            if replacement.is_none() && target.exists() {
-                return Err("InstanceExists".into());
-            }
-            let port = port
-                .parse::<u16>()
-                .ok()
-                .filter(|port| *port != 0)
-                .ok_or("InvalidServerPort")?;
-            port_free(port)?;
-            let core = if prepared.is_some() { prepare::local_jar(core)? } else { fs::canonicalize(core).map_err(fail)? };
-            if !core.is_file() {
-                return Err("MissingCoreArtifact".into());
-            }
-            let profile = verified_core_profile(&core)?.ok_or("UnverifiedCreationCore")?;
-            if let Some(id) = prepared.as_ref().and_then(|request| request.profile.as_deref()) {
-                agent_profiles::validate(id, &profile)?;
-            }
-            if profile.family == "VELOCITY" {
-                return Err("UnsupportedCreationCore".into());
-            }
-            let bundled = extra.get(2).filter(|value| !value.is_empty());
-            let mojang = match (profile.mojang_sha256(), bundled) {
-                (Some(expected), Some(input)) => {
-                    let input = if prepared.is_some() { prepare::local_jar(input)? } else { fs::canonicalize(input).map_err(fail)? };
-                    if content_revision::file_revision(&input)? != expected {
-                        return Err("MojangArtifactMismatch".into());
-                    }
-                    Some(input)
-                }
-                (Some(_), None) => return Err("MissingMojangArtifact".into()),
-                (None, Some(_)) => return Err("UnexpectedMojangArtifact".into()),
-                (None, None) => None,
-            };
-            (port, Some((core, mojang, profile)))
-        }
-        ("import", _) => (import.as_ref().ok_or("InvalidProvisionArguments")?.port, None),
-        _ => return Err("InvalidProvisionArguments".into()),
-    };
-    port_unassigned(root, port, name)?;
-    let prepared_assets = match (&prepared, &sources) {
-        (Some(request), Some((_, _, profile))) => Some(request.verify(root, profile)?),
-        _ => None,
-    };
+    let retained = source.retained.as_ref();
+    port_unassigned(root, source.port, name)?;
     reserve_receipt(
         root,
         &work,
@@ -1322,69 +1249,22 @@ fn provision(root: &Path, arguments: &[String]) -> Result<Value> {
             created_at,
         },
     )?;
-    let core_profile = if let Some((core, mojang, profile)) = sources {
-        let stage = root.join("staging").join(request);
-        fs::create_dir(&stage).map_err(fail)?;
-        let staged_core = stage.join("server.jar");
-        // A new instance names the shared core of its SHA-256 (#62).
-        shared_core::place(root, &core, &profile.sha256, &staged_core).map_err(|error| {
-            if error == "CoreArtifactHashMismatch" { "CoreArtifactChanged".to_owned() } else { error }
-        })?;
-        if let Some(mojang) = mojang {
-            fs::create_dir(stage.join("cache")).map_err(fail)?;
-            let output = stage.join("cache").join(format!("mojang_{}.jar", profile.minecraft));
-            fs::copy(mojang, &output).map_err(fail)?;
-            if Some(content_revision::file_revision(&output)?.as_str()) != profile.mojang_sha256() {
-                return Err("MojangArtifactMismatch".into());
-            }
-        }
-        fs::write(stage.join("eula.txt"), "eula=true\n").map_err(fail)?;
-        if let Some((spec, assets)) = prepared.as_ref().zip(prepared_assets.as_ref()) {
-            policy_settings::write_creation_settings_for(root, &stage, port, &profile, spec.human())?;
-            spec.stage(&stage, name, &profile, assets)?;
-            let _parent = spec.hold_parent(root)?;
-            port_free(port)?;
-            if !scan_policy::admitted_path(root, name, &target)? {
-                return Err("InstanceExcludedOrInvalid".into());
-            }
-            if spec.replace {
-                let mut next = agent_rebuild::preflight(root, name, spec)?;
-                next.java = java;
-                next.core_profile = Some(profile);
-                agent_rebuild::stage(root, spec, request, &stage, next)?;
-                return agent_rebuild::finish(root, name, request, spec, read(&work)?);
-            }
-            if let Some(profile_id) = spec.profile.as_deref() {
-                return agent_profiles::publish(root, name, request, spec, &work, &stage, profile_id, java, profile);
-            }
-            core_maintenance::move_durable(&stage, &target, false)?;
-        } else {
-            policy_settings::write_creation_settings(root, &stage, port, &profile)?;
-            fs::rename(stage, &target).map_err(fail)?;
-        }
-        Some(profile)
-    } else {
-        None
-    };
-    let core_local_create = core_profile.is_some();
-    let core_profile = core_profile.or_else(|| import.as_ref().and_then(|source| source.velocity.clone()));
     save(
         &record_path(root, name),
         &Instance {
             name: name.clone(),
             java,
-            port,
-            velocity_listen_address: import.as_ref().and_then(|source| source.address).filter(|ip| *ip != Ipv4Addr::LOCALHOST),
+            port: source.port,
+            velocity_listen_address: source.address.filter(|ip| *ip != Ipv4Addr::LOCALHOST),
             removed: false,
-            jvm: retained_jvm,
-            timing: retained_timing,
-            auto_restart: import.as_ref().and_then(|source| source.retained.as_ref()).and_then(|item| item.auto_restart.clone()),
-            core_local_create,
+            jvm: retained.and_then(|previous| previous.jvm.clone()),
+            timing: retained.and_then(|previous| previous.timing.clone()),
+            auto_restart: retained.and_then(|previous| previous.auto_restart.clone()),
+            core_local_create: false,
             core_file: None,
-            core_profile,
+            core_profile: source.velocity.clone(),
             management_discovered: false,
-            directory: (prepared.is_some() || import.is_some_and(|source| source.explicit_directory))
-                .then(|| path_format::display(&target)),
+            directory: source.explicit_directory.then(|| path_format::display(&source.target)),
         },
     )?;
     save(
@@ -1537,6 +1417,9 @@ fn console_plan(root: &Path, config: &Instance) -> Result<Value> {
 struct StartPlan {
     config: Instance,
     executable: PathBuf,
+    /// Instance, global and built-in options merged once, so the probe and
+    /// the Host's command line use the same values (#150).
+    jvm: Vec<String>,
     yaml_preflight: Option<Value>,
 }
 
@@ -1581,8 +1464,10 @@ fn plan_start(root: &Path, config: &Instance) -> Result<StartPlan> {
     no_redirect(&core_artifact::jar(&path, config))?;
     instance_port_free(config)?;
     let executable = launch_java(root, config, &path)?;
-    if let Some(jvm) = &config.jvm {
-        probe_java(&executable, &jvm.arguments()?).map_err(|error| format!("JvmProbeFailed:{error}"))?;
+    let options = global_jvm::effective(root, config.jvm.as_ref())?;
+    let jvm = options.arguments()?;
+    if options.customized() {
+        probe_java(&executable, &jvm).map_err(|error| jvm_probe_error(&jvm, &error))?;
     }
     let yaml_preflight = if proxy_profile.is_none() {
         policy_settings::yaml_preflight::check_start(root, &config.name)
@@ -1593,12 +1478,13 @@ fn plan_start(root: &Path, config: &Instance) -> Result<StartPlan> {
     Ok(StartPlan {
         config: refreshed,
         executable,
+        jvm,
         yaml_preflight,
     })
 }
 
 fn launch_start(root: &Path, plan: StartPlan, attempt: u8, console_window: bool) -> Result<Value> {
-    let StartPlan { config, executable, yaml_preflight } = plan;
+    let StartPlan { config, executable, jvm, yaml_preflight } = plan;
     let config = &config;
     let run = format!("{}-{}", std::process::id(), clock());
     let folder = root.join("runs").join(&config.name);
@@ -1613,6 +1499,7 @@ fn launch_start(root: &Path, plan: StartPlan, attempt: u8, console_window: bool)
     if config.java.as_os_str().is_empty() {
         save(&folder.join("launch-java.json"), &executable)?;
     }
+    save(&folder.join(LAUNCH_JVM_FILE), &jvm)?;
     if attempt > 0 {
         save(&folder.join("auto-restart-attempt.json"), &attempt)?;
     } else if console_window {
@@ -1904,7 +1791,7 @@ fn host(root: &Path, config: &Instance, run_id: &str) -> Result<Value> {
     let host_image = this.canonicalize().map_err(fail)?;
     let gui_image = this.with_file_name(crate::desktop_channel::GUI_EXECUTABLE).canonicalize().map_err(fail)?;
     let expected = [host_image, gui_image];
-    let args = config.jvm.clone().unwrap_or_default().arguments()?;
+    let args = chosen_run_jvm(root, &folder, config)?;
     let stdout = File::create_new(folder.join("stdout.log")).map_err(fail)?;
     let stderr = File::create_new(folder.join("stderr.log")).map_err(fail)?;
     let mut startup_log = File::open(folder.join("stdout.log")).map_err(fail)?;
@@ -2507,6 +2394,9 @@ fn dispatch_with_progress(
     if let Some(result) = global_java::dispatch(&root, verb, args) {
         return result;
     }
+    if let Some(result) = global_jvm::dispatch(&root, verb, args) {
+        return result;
+    }
     if let Some(result) = creation_defaults::dispatch(&root, verb, args) {
         return result;
     }
@@ -2571,6 +2461,11 @@ fn dispatch_with_progress(
     }
     if verb == "core-catalog-build" {
         let [family, version] = args else { return Err("InvalidCoreArguments".into()); };
+        if family == "PURPUR" {
+            // Purpur names a build by the MD5 its API publishes (#144).
+            let (build, md5) = core_source::latest_purpur_creation(version)?;
+            return Ok(json!({"family":family,"minecraft":version,"build":build,"md5":md5}));
+        }
         let core = core_source::latest_creation_core(family, version)?;
         return serde_json::to_value(core).map_err(fail);
     }
@@ -2653,13 +2548,15 @@ fn dispatch_with_progress(
         ("list", []) => return instance_snapshot::query(&root, false).map(|snapshot| snapshot["rows"].clone()),
         ("list", [option]) if option == "--details" => return instance_snapshot::query(&root, false),
         ("instance-snapshot", []) => return instance_snapshot::query(&root, true),
+        // Removed in #144; say so instead of reading the first argument as an instance.
+        ("create" | "prepare", _) => return Err("CommandRemoved: use create-preview and create-confirm".into()),
         _ => {}
     }
     // Configuration writes reserve the workspace-wide port namespace together.
     // Lifecycle waits never hold this lock, and readers never acquire it.
     let _port_lock = if matches!(
         verb.as_str(),
-        "create" | "prepare" | "import" | "adopt"
+        "import" | "adopt"
     ) {
         let path = root.join("port-registration.lock");
         if path.exists() {
@@ -2698,9 +2595,7 @@ fn dispatch_with_progress(
     );
     let instance_writer = matches!(
         verb.as_str(),
-        "create"
-            | "prepare"
-            | "import"
+        "import"
             | "start"
             | "start-if-current"
             | "stop"
@@ -2732,7 +2627,7 @@ fn dispatch_with_progress(
             creation::assert_idle(&root, name)?;
         }
     }
-    if instance_writer && verb != "prepare" {
+    if instance_writer {
         if let Some(name) = args.first() {
             agent_rebuild::assert_idle(&root, name)?;
         }
@@ -2761,7 +2656,7 @@ fn dispatch_with_progress(
     if let Some(result) = policy_settings::dispatch(&root, verb, args) {
         return result;
     }
-    if matches!(verb.as_str(), "create" | "prepare" | "import") {
+    if verb == "import" {
         return provision(&root, &arguments[1..]);
     }
     if verb == "jobs" && args.is_empty() {
@@ -3035,6 +2930,25 @@ mod start_preflight_tests {
         };
         save(&record_path(&root, "agent"), &config).unwrap();
         (parent, root, config)
+    }
+
+    #[test]
+    fn the_host_starts_java_with_the_merged_arguments_the_preflight_wrote() {
+        let (parent, root, mut config) = workspace_with_missing_java();
+        let folder = root.join("runs").join(&config.name);
+        fs::create_dir_all(&folder).unwrap();
+        // A run folder from an older build has no file: the settings are merged again.
+        fs::write(root.join("global-jvm.json"), br#"{"minMib":null,"maxMib":2048,"gc":"g1","advanced":["-XX:MaxGCPauseMillis=100"]}"#).unwrap();
+        config.jvm = Some(Jvm { min_mib: Some(512), max_mib: None, gc: None, advanced: vec![] });
+        assert_eq!(chosen_run_jvm(&root, &folder, &config).unwrap(),
+            ["-Xms512m", "-Xmx2048m", "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=100"]);
+        // The preflight's file wins, even if the global settings changed after it.
+        save(&folder.join(LAUNCH_JVM_FILE), &["-Xms512m", "-Xmx2048m"]).unwrap();
+        fs::write(root.join("global-jvm.json"), br#"{"minMib":null,"maxMib":4096,"gc":null}"#).unwrap();
+        assert_eq!(chosen_run_jvm(&root, &folder, &config).unwrap(), ["-Xms512m", "-Xmx2048m"]);
+        save(&folder.join(LAUNCH_JVM_FILE), &["-jar", "-Xmx1m"]).unwrap();
+        assert_eq!(chosen_run_jvm(&root, &folder, &config).unwrap_err(), "InvalidJvmOption");
+        fs::remove_dir_all(&parent).unwrap();
     }
 
     #[test]

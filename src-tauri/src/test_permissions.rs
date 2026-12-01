@@ -92,7 +92,7 @@ pub(super) fn preflight(source: &Path, profile: &CoreProfile) -> Result<PinnedAr
     if source.to_str().is_none() {
         return Err("InvalidTestPermissionArtifact".into());
     }
-    let source = prepare::local_jar(&path_format::display(source))?;
+    let source = test_preparation::local_jar(&path_format::display(source))?;
     if content_revision::file_revision(&source)? != platform.digest {
         return Err("TestPermissionArtifactMismatch".into());
     }

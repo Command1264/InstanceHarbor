@@ -345,7 +345,7 @@ async function verifyManagementFolders(gui) {
     }, text), 'Button is unavailable: ' + text)
   }
   await clickText('應用程式設定')
-  await clickText('管理資料夾')
+  await clickText('伺服器資料夾')
   const allow = '[name="management-allow-path"]'
   const exclude = '[name="management-exclude-path"]'
   await until(() => gui.evaluate((selector) => !!document.querySelector(selector), exclude), 'The saved blacklist row did not appear')

@@ -2,14 +2,16 @@
 #
 # On the host (PowerShell 7) it builds two Setups from one verified ZIP: the package version
 # with packaging/pack-windows-setup.ps1, and the same payload as the next patch version
-# (for update, repair and downgrade), plus a test-only English Setup. It then writes a .wsb
+# (for update, repair and downgrade), plus test-only copies that see another Windows display
+# language. With -PreviousSetup it also updates from that released Setup. It then writes a .wsb
 # into -Evidence, starts Windows Sandbox and waits for the result. Nothing is installed on the
 # host.
 #
 # Inside the Sandbox (Windows PowerShell 5.1, -InSandbox) phase "admin" runs with the
 # Sandbox's elevated account (User Account Control is off). It then turns UAC on and restarts
 # the Sandbox; phase "uac" runs the elevation cases at medium integrity. A SYSTEM helper
-# answers the UAC prompt with No like a user.
+# answers the UAC prompt with No like a user. Every interactive Setup first answers the
+# language dialog (#149) and ends on the finish page (#148).
 # Evidence: run.log (PASS/FAIL lines), consent-agent.log, watch-*.log and screenshots in
 # -Evidence\out.
 [CmdletBinding()]
@@ -30,6 +32,11 @@ param(
     # Runs only the English pages (first phase) and the UAC prompt answered with No and the
     # standard-user elevation (second phase).
     [switch]$OnlyExtra,
+    # Runs only the language dialog and finish page cases (#148, #149) of both phases.
+    [switch]$OnlyFinish,
+    # A released Setup (for example InstanceHarbor-1.3.0-windows-x64-setup.exe) to update
+    # from; without it the update-from-a-release cases are skipped.
+    [string]$PreviousSetup,
     [switch]$InSandbox,
     [ValidateSet('admin', 'uac', 'medium')][string]$Phase = 'admin'
 )
@@ -56,25 +63,32 @@ if (!$InSandbox) {
     try {
         & $Compiler /NOCONFIG /V2 "/DVERSION=$newer" "/DFILE_VERSION=$newer.0" "/DARCH=$($packed.architecture)" "/DOUTPUT=$(Join-Path $inputs 'setup-b.exe')" "/DPAYLOAD=$payload" windows-setup.nsi | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE." }
-        # A test-only copy that has only English, because the Sandbox display language is
-        # Traditional Chinese. NSIS picks the language of the messages in .onInit itself, before
-        # .onInit sets $LANGUAGE, so the Traditional Chinese strings are removed, not only the
-        # display-language check. It is built from a patched copy in -Evidence, never shipped.
+        # Test-only copies that see another Windows display language, because the Sandbox
+        # displays Traditional Chinese: only the language dialog's default is checked with them
+        # (#149). They are built from patched copies in -Evidence and never shipped.
         $source = [IO.File]::ReadAllText((Join-Path $repo 'packaging\windows-setup.nsi'))
         $probe = "System::Call 'kernel32::GetUserDefaultUILanguage() i.r0'"
-        if (!$source.Contains($probe) -or !$source.Contains('!insertmacro MUI_LANGUAGE "TradChinese"')) { throw 'windows-setup.nsi no longer chooses the language as expected; update the English candidate.' }
-        $lines = $source.Replace($probe, 'StrCpy $0 0x0409').Replace('StrCpy $LANGUAGE ${LANG_TRADCHINESE}', 'StrCpy $LANGUAGE ${LANG_ENGLISH}') -split "`r?`n" |
-            Where-Object { $_ -notmatch '^\s*!insertmacro MUI_LANGUAGE "TradChinese"' -and $_ -notmatch '^\s*LangString \S+ \$\{LANG_TRADCHINESE\}' }
-        $english = Join-Path $evidencePath 'windows-setup-english.nsi'
-        [IO.File]::WriteAllText($english, ($lines -join "`r`n"), (New-Object Text.UTF8Encoding $true))
-        & $Compiler /NOCONFIG /NOCD /V2 "/DVERSION=$newer" "/DFILE_VERSION=$newer.0" "/DARCH=$($packed.architecture)" "/DOUTPUT=$(Join-Path $inputs 'setup-en.exe')" "/DPAYLOAD=$payload" $english | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "makensis (English candidate) failed with exit code $LASTEXITCODE." }
+        if (!$source.Contains($probe)) { throw 'windows-setup.nsi no longer reads the display language as expected; update the language candidates.' }
+        foreach ($display in @(@('en', '0x0409'), @('hk', '0x0C04'), @('cn', '0x0804'))) {
+            $patched = Join-Path $evidencePath "windows-setup-lang-$($display[0]).nsi"
+            [IO.File]::WriteAllText($patched, $source.Replace($probe, "StrCpy `$0 $($display[1])"), (New-Object Text.UTF8Encoding $true))
+            & $Compiler /NOCONFIG /NOCD /V2 "/DVERSION=$newer" "/DFILE_VERSION=$newer.0" "/DARCH=$($packed.architecture)" "/DOUTPUT=$(Join-Path $inputs "setup-lang-$($display[0]).exe")" "/DPAYLOAD=$payload" $patched | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "makensis (language candidate $($display[0])) failed with exit code $LASTEXITCODE." }
+        }
     } finally { Pop-Location }
+    # The released Setup to update from (#148), for example 1.3.0.
+    $previous = ''
+    if ($PreviousSetup) {
+        $previous = (Get-Item -LiteralPath $PreviousSetup).VersionInfo.ProductVersion
+        if ($previous -notmatch '^\d+\.\d+\.\d+$') { throw "-PreviousSetup has no stable product version: $previous" }
+        Copy-Item -LiteralPath $PreviousSetup -Destination (Join-Path $inputs 'setup-prev.exe')
+    }
     Copy-Item -LiteralPath $FakeServer -Destination (Join-Path $inputs 'java.exe')
     Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $inputs 'run.ps1')
-    Set-Content -LiteralPath (Join-Path $inputs 'versions.txt') -Value @($packed.version, $newer)
+    Set-Content -LiteralPath (Join-Path $inputs 'versions.txt') -Value @($packed.version, $newer, $previous)
     if ($OnlyUac) { Set-Content -LiteralPath (Join-Path $inputs 'only-uac.txt') -Value 'only-uac' }
     if ($OnlyExtra) { Set-Content -LiteralPath (Join-Path $inputs 'only-extra.txt') -Value 'only-extra' }
+    if ($OnlyFinish) { Set-Content -LiteralPath (Join-Path $inputs 'only-finish.txt') -Value 'only-finish' }
     $wsb = Join-Path $evidencePath 'setup-scope.wsb'
     $logon = 'cmd.exe /d /c powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File C:\CjkSetup\Install-CjkFonts.ps1 -LogPath C:\Results\cjk-fonts.log &amp;&amp; powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File C:\Inputs\run.ps1 -InSandbox'
     Set-Content -LiteralPath $wsb -Encoding UTF8 -Value @"
@@ -123,10 +137,12 @@ $log = Join-Path $out 'run.log'
 $versions = @(Get-Content -LiteralPath (Join-Path $in 'versions.txt'))
 $va = $versions[0]
 $vb = $versions[1]
+# The released Setup's version, or "" without -PreviousSetup.
+$vp = if ($versions.Count -ge 3) { $versions[2] } else { '' }
 $public = 'C:\Users\Public\ih-scope'
 $setupA = Join-Path $public 'setup-a.exe'
 $setupB = Join-Path $public 'setup-b.exe'
-$setupEn = Join-Path $public 'setup-en.exe'
+$setupPrev = Join-Path $public 'setup-prev.exe'
 $key = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\InstanceHarbor-Desktop'
 $userRoot = Join-Path $env:LOCALAPPDATA 'Programs\InstanceHarbor'
 $machineRoot = Join-Path $env:ProgramFiles 'InstanceHarbor'
@@ -240,7 +256,8 @@ function Stop-Fake([string]$root, [string]$workspace) {
 function Owner-Acl([string]$path) { (Get-Acl -LiteralPath $path) }
 function Integrity { (whoami /groups | Select-String 'Mandatory Label\\(\w+) Mandatory Level').Matches[0].Groups[1].Value }
 
-Add-Type -TypeDefinition @"
+# Kept in a variable: the elevated driver (Drive-Elevated) compiles the same class.
+$setupUiSource = @"
 using System;
 using System.Text;
 using System.Collections.Generic;
@@ -314,6 +331,73 @@ public static class SetupUi {
             if (GetDlgCtrlID(c) == id && Class(c) == "Button") return IsWindowEnabled(c);
         return false;
     }
+    static IntPtr Combo(int pid) {
+        foreach (var top in Tops(pid)) foreach (var c in Children(top))
+            if (Class(c) == "ComboBox" && IsWindowVisible(c)) return c;
+        return IntPtr.Zero;
+    }
+    // The language dialog (#149): the selected language, or "" while the dialog is not open.
+    public static string ComboText(int pid) {
+        var c = Combo(pid);
+        if (c == IntPtr.Zero) return "";
+        var b = new StringBuilder(256); SendMessage(c, 0x000D, (IntPtr)b.Capacity, b); return b.ToString();
+    }
+    // Selects the item with this text (CB_SETCURSEL, read back with WM_GETTEXT).
+    public static bool SelectCombo(int pid, string text) {
+        var c = Combo(pid);
+        if (c == IntPtr.Zero) return false;
+        int count = (int)SendMessage(c, 0x0146, IntPtr.Zero, IntPtr.Zero);
+        for (int i = 0; i < count; i++) {
+            SendMessage(c, 0x014E, (IntPtr)i, IntPtr.Zero);
+            if (ComboText(pid) == text) return true;
+        }
+        return false;
+    }
+    // The finish page's "Start InstanceHarbor" check box (#148).
+    static IntPtr StartBox(int pid) {
+        foreach (var top in Tops(pid)) foreach (var c in Children(top))
+            if (Class(c) == "Button" && IsWindowVisible(c) && (Text(c) == "Start InstanceHarbor" || Text(c) == "啟動 InstanceHarbor")) return c;
+        return IntPtr.Zero;
+    }
+    // -1 while the finish page is not shown; otherwise BM_GETCHECK (1 checked, 0 not).
+    public static int StartState(int pid) { var c = StartBox(pid); return c == IntPtr.Zero ? -1 : (int)SendMessage(c, 0xF0, IntPtr.Zero, IntPtr.Zero); }
+    public static bool SetStart(int pid, bool on) { var c = StartBox(pid); if (c == IntPtr.Zero) return false; SendMessage(c, 0xF1, (IntPtr)(on ? 1 : 0), IntPtr.Zero); return true; }
+}
+"@
+Add-Type -TypeDefinition $setupUiSource
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class TokenInfo {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr info, int length, out int returned);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, int index);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    // "elevated=0|1 integrity=0x2000" (0x2000 medium, 0x3000 high), or the call that failed.
+    // A process without administrator rights cannot open the token of an elevated one.
+    public static string Describe(int pid) {
+        IntPtr process = OpenProcess(0x1000, false, pid);
+        if (process == IntPtr.Zero) return "OpenProcess failed " + Marshal.GetLastWin32Error();
+        IntPtr token;
+        if (!OpenProcessToken(process, 0x0008, out token)) { int e = Marshal.GetLastWin32Error(); CloseHandle(process); return "OpenProcessToken failed " + e; }
+        IntPtr buffer = Marshal.AllocHGlobal(256);
+        int length;
+        string result;
+        if (!GetTokenInformation(token, 20, buffer, 4, out length)) result = "TokenElevation failed " + Marshal.GetLastWin32Error();
+        else {
+            int elevated = Marshal.ReadInt32(buffer);
+            if (!GetTokenInformation(token, 25, buffer, 256, out length)) result = "elevated=" + elevated + " TokenIntegrityLevel failed " + Marshal.GetLastWin32Error();
+            else {
+                IntPtr sid = Marshal.ReadIntPtr(buffer);
+                int count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+                result = "elevated=" + elevated + " integrity=0x" + Marshal.ReadInt32(GetSidSubAuthority(sid, count - 1)).ToString("X4");
+            }
+        }
+        Marshal.FreeHGlobal(buffer); CloseHandle(token); CloseHandle(process);
+        return result;
+    }
 }
 "@
 function Ui($p) { $t = [SetupUi]::Texts($p.Id); Log "ui #$($p.Id): $t"; $t }
@@ -323,6 +407,94 @@ function ClickText($p, [string]$text) { Log "click '$text': $([SetupUi]::ClickTe
 # returned in the Sandbox (SmartScreen without network).
 function Launch([string]$exe, [string]$arguments = '') { [Diagnostics.Process]::Start((New-Object Diagnostics.ProcessStartInfo $exe, $arguments -Property @{ UseShellExecute = $false })) }
 function Finish($p, [int]$seconds = 20) { if (!$p.WaitForExit($seconds * 1000)) { Log "setup #$($p.Id) did not exit"; Stop-Process -Id $p.Id -Force; return -1 }; $p.ExitCode }
+# Every interactive Setup first asks for its language (#149). Waits for the dialog, selects
+# $choice when given, and answers OK (or Cancel). Returns the language selected by default.
+function Language($p, [string]$choice = '', [switch]$Cancel) {
+    $until = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $until -and !$p.HasExited -and ![SetupUi]::ComboText($p.Id)) { Start-Sleep -Milliseconds 300 }
+    $default = [SetupUi]::ComboText($p.Id)
+    if ($choice) { Log "select language '$choice': $([SetupUi]::SelectCombo($p.Id, $choice))" }
+    Log "language dialog #$($p.Id): default '$default', selected '$([SetupUi]::ComboText($p.Id))': $([SetupUi]::Texts($p.Id))"
+    if ($Cancel) { Click $p 2 'Cancel (language)' } else { Click $p 1 'OK (language)' }
+    Start-Sleep -Seconds 2
+    $default
+}
+# Waits for the finish page (#148), logs it, sets "Start InstanceHarbor" and clicks Finish.
+function Finish-Page($p, [bool]$start, [int]$seconds = 60) {
+    $until = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $until -and !$p.HasExited -and [SetupUi]::StartState($p.Id) -lt 0) { Start-Sleep -Milliseconds 500 }
+    $state = [SetupUi]::StartState($p.Id)
+    $t = Ui $p
+    if (!$start) { Log "uncheck Start InstanceHarbor: $([SetupUi]::SetStart($p.Id, $false))" }
+    Click $p 1 'Finish'
+    @{ text = $t; checked = ($state -eq 1) }
+}
+function Gui-Procs([string]$root) { @(Procs $root | Where-Object { $_.Name -eq 'InstanceHarbor' }) }
+# The GUI of this installation that started after $since, or $null after $seconds.
+function Started-Gui([string]$root, [datetime]$since, [int]$seconds = 30) {
+    $until = (Get-Date).AddSeconds($seconds)
+    do {
+        $g = @(Gui-Procs $root | Where-Object { try { $_.StartTime -ge $since } catch { $true } })
+        if ($g.Count) { Start-Sleep -Seconds 5; Log "started GUI #$($g[0].Id): $([TokenInfo]::Describe($g[0].Id))"; return $g[0] }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $until)
+    Log "no GUI of $root started"
+    $null
+}
+function Not-Elevated($gui) { $gui -and ([TokenInfo]::Describe($gui.Id)) -match '^elevated=0 integrity=0x2000$' }
+# Closes the GUI and Manager like the tray's Quit.
+function Close-Gui([string]$root) {
+    Ih $root $ws @('app-exit') | Out-Null
+    $until = (Get-Date).AddSeconds(30)
+    while ((Procs $root).Count -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
+    Log "after app-exit: $((Procs $root | ForEach-Object { "$($_.Name)#$($_.Id)" }) -join ' ')"
+}
+# In the UAC phase the copy of Setup with administrator rights cannot take input from this
+# medium-integrity script (UIPI), so an elevated driver answers it. Steps: "yes" (the open
+# message box), "next" (the current page), "finish:1" or "finish:0" (the finish page with
+# Start InstanceHarbor checked or not, then its exit code). Returns the driver's log.
+function Drive-Elevated([string]$name, [string[]]$steps, [int]$seconds = 120) {
+    $source = Join-Path $public 'setup-ui.cs'
+    if (!(Test-Path -LiteralPath $source)) { [IO.File]::WriteAllText($source, $setupUiSource, (New-Object Text.UTF8Encoding $true)) }
+    $result = Join-Path $public ('drive-' + [guid]::NewGuid().ToString('N') + '.txt')
+    Elevated @"
+`$ErrorActionPreference = 'Continue'
+Add-Type -TypeDefinition ([IO.File]::ReadAllText('$source'))
+function W([string]`$m) { Add-Content -LiteralPath '$result' -Value ('{0:HH:mm:ss} {1}' -f (Get-Date), `$m) -Encoding UTF8 }
+`$until = (Get-Date).AddSeconds($seconds)
+`$copy = `$null
+while (!`$copy -and (Get-Date) -lt `$until) { `$copy = Get-CimInstance Win32_Process -Filter "Name='$name'" | Where-Object { `$_.CommandLine -match '/Elevated' } | Select-Object -First 1; Start-Sleep -Milliseconds 500 }
+if (!`$copy) { W 'no elevated copy'; exit 1 }
+`$id = [int]`$copy.ProcessId
+`$process = Get-Process -Id `$id
+# Opens the handle now, so that the exit code can be read after the copy exits.
+`$null = `$process.Handle
+W "elevated copy #`$id cmd=`$(`$copy.CommandLine)"
+foreach (`$step in @('$($steps -join "', '")')) {
+    if (`$step -eq 'yes') {
+        while ((Get-Date) -lt `$until -and !`$process.HasExited -and ![SetupUi]::MessageText(`$id)) { Start-Sleep -Milliseconds 300 }
+        W "message: `$([SetupUi]::MessageText(`$id))"
+        W "click yes: `$([SetupUi]::ClickId(`$id, 6))"
+        Start-Sleep -Seconds 3
+    } elseif (`$step -eq 'next') {
+        while ((Get-Date) -lt `$until -and !`$process.HasExited -and ![SetupUi]::Enabled(`$id, 1)) { Start-Sleep -Milliseconds 300 }
+        Start-Sleep -Seconds 2
+        W "page: `$([SetupUi]::Texts(`$id))"
+        W "click next: `$([SetupUi]::ClickId(`$id, 1))"
+        Start-Sleep -Seconds 3
+    } elseif (`$step -like 'finish:*') {
+        while ((Get-Date) -lt `$until -and !`$process.HasExited -and [SetupUi]::StartState(`$id) -lt 0) { Start-Sleep -Milliseconds 500 }
+        W "finish checked=`$([SetupUi]::StartState(`$id)): `$([SetupUi]::Texts(`$id))"
+        if (`$step -eq 'finish:0') { W "uncheck: `$([SetupUi]::SetStart(`$id, `$false))" }
+        W "click finish: `$([SetupUi]::ClickId(`$id, 1))"
+        if (`$process.WaitForExit(30000)) { W "elevated exit `$(`$process.ExitCode)" } else { W 'elevated copy did not exit' }
+    }
+}
+"@
+    $text = (Get-Content -LiteralPath $result -Encoding UTF8 -ErrorAction SilentlyContinue) -join ' || '
+    Log "elevated driver: $text"
+    $text
+}
 
 # The standard user who runs InstanceHarbor from the installation for all users.
 $stdName = 'ihscope'
@@ -363,10 +535,11 @@ function Elevated([string]$command) {
 function Phase-Admin {
     Log "integrity $(Integrity); EnableLUA $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA); versions $va $vb"
     New-Item -ItemType Directory -Path $public -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $in 'setup-a.exe'), (Join-Path $in 'setup-b.exe'), (Join-Path $in 'setup-en.exe'), (Join-Path $in 'java.exe') -Destination $public
+    Copy-Item -Path (Join-Path $in 'setup-*.exe'), (Join-Path $in 'java.exe') -Destination $public
     & icacls.exe $public /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
     if (Test-Path -LiteralPath (Join-Path $in 'only-uac.txt')) { Log 'only the UAC phase (-OnlyUac)'; Ensure-Std; Enable-Uac; return }
     if (Test-Path -LiteralPath (Join-Path $in 'only-extra.txt')) { Log 'only the added cases (-OnlyExtra)'; Phase-English; Enable-Uac; return }
+    if (Test-Path -LiteralPath (Join-Path $in 'only-finish.txt')) { Log 'only the language and finish page cases (-OnlyFinish)'; Phase-FinishAdmin; Enable-Uac; return }
 
     # --- Only for the current user (default) -------------------------------------------
     Check ((Setup $setupA '/S') -eq 0) 'Silent install without arguments ends with 0'
@@ -377,7 +550,7 @@ function Phase-Admin {
     Check ((Setup $setupB '/S') -eq 0 -and (Reg HKCU).DisplayVersion -eq $vb -and (Reg HKCU).InstallLocation -eq $userRoot) 'Per-user update keeps the scope and folder'
     Check ((Setup $setupA '/S') -eq 4 -and (Reg HKCU).DisplayVersion -eq $vb) 'Per-user silent downgrade is refused by default (4)'
     $p = Start-Process -FilePath $setupA -PassThru
-    Start-Sleep -Seconds 4
+    Language $p | Out-Null
     $t = Ui $p
     Shot 'downgrade-prompt'
     Click $p 7 'No (downgrade)'
@@ -387,7 +560,7 @@ function Phase-Admin {
     Check ((Setup $setupB '/S /CurrentUser') -eq 0 -and (Reg HKCU).DisplayVersion -eq $vb) 'An update with the registered scope given still works'
     # Interactive: the registered scope and folder are not asked again.
     $p = Start-Process -FilePath $setupB -PassThru
-    Start-Sleep -Seconds 4
+    Language $p | Out-Null
     $t = Ui $p
     Click $p 6 'Yes (repair)'
     Click $p 1 'Next (welcome)'
@@ -395,7 +568,7 @@ function Phase-Admin {
     $t = Ui $p
     Shot 'current-repair-no-scope-page'
     Check ($t -notmatch 'Choose who can use|選擇安裝範圍' -and $t -notmatch 'following folder|安裝到下列資料夾') 'Interactive repair skips the scope and folder pages'
-    Click $p 1 'Finish'
+    Finish-Page $p $false | Out-Null
     Check ((Finish $p) -eq 0) 'Interactive repair finished'
     # Running GUI, then a running server.
     $gui = Gui $userRoot
@@ -464,7 +637,7 @@ Set-Content -LiteralPath '$stdOut' -Value @("version=`$v", "workspace=`$ws", "in
     $code = Setup $setupB '/S'
     Check ($stdHost.Count -ge 1 -and $code -eq 2 -and (Hash $machineRoot) -eq $before -and (Reg HKLM).DisplayVersion -eq $va) "Silent update waits while another user's server holds the files, then exits 2 without changes ($([int]$sw.Elapsed.TotalSeconds) s)"
     $p = Start-Process -FilePath $setupB -PassThru
-    Start-Sleep -Seconds 4
+    Language $p | Out-Null
     Click $p 6 'Yes (update)'
     Click $p 1 'Next (welcome)'
     Start-Sleep -Seconds 6
@@ -491,7 +664,7 @@ Start-Sleep -Seconds 3
     Start-Fake $machineRoot $ws
     $gui = Gui $machineRoot
     $p = Start-Process -FilePath $setupB -PassThru
-    Start-Sleep -Seconds 4
+    Language $p | Out-Null
     Click $p 6 'Yes (repair)'
     Click $p 1 'Next (welcome)'
     Start-Sleep -Seconds 6
@@ -502,7 +675,7 @@ Start-Sleep -Seconds 3
     $until = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $until -and !$p.HasExited -and ![SetupUi]::Enabled($p.Id, 1)) { Start-Sleep -Milliseconds 500 }
     Start-Sleep -Seconds 8
-    Click $p 1 'Finish'
+    Finish-Page $p $false | Out-Null
     Check ((Finish $p 30) -eq 0 -and $gui.HasExited) 'Interactive repair for all users continues after the server stopped'
     Uninstall $machineRoot
     Check (!(Reg HKLM) -and !(Test-Path -LiteralPath $machineRoot) -and !(Test-Path -LiteralPath $machineShortcut) -and (Test-Path -LiteralPath (Join-Path $ws 'keep-me'))) 'Uninstall for all users removes files, shortcut and HKLM key; the workspace stays'
@@ -524,7 +697,7 @@ Start-Sleep -Seconds 3
 
     # --- Interactive pages ---------------------------------------------------------------
     $p = Start-Process -FilePath $setupA -PassThru
-    Start-Sleep -Seconds 4
+    Language $p | Out-Null
     Click $p 1 'Next (welcome)'
     $t = Ui $p
     Shot 'scope-page'
@@ -557,20 +730,169 @@ Start-Sleep -Seconds 3
     Click $p 2 'OK (a message box with one button uses ID 2)'
     Click $p 2 'Cancel'
     Check ((Finish $p) -eq 4 -and !(Reg HKCU) -and !(Reg HKLM)) 'Cancel on the folder page installs nothing'
+    Phase-FinishAdmin
     Phase-English
     Enable-Uac
 }
 
-# The English texts, with the test-only candidate that always shows English.
+# The language dialog (#149) and the finish page (#148) with the elevated account (UAC off).
+# Setup itself has administrator rights here, so "Start InstanceHarbor" goes through Explorer.
+function Phase-FinishAdmin {
+    $e = [regex]::Escape
+    # The Sandbox displays Traditional Chinese; the other candidates see another language.
+    $p = Launch $setupA
+    $d = Language $p -Cancel
+    Check ($d -eq '繁體中文' -and (Finish $p) -eq 4 -and !(Reg HKCU) -and !(Reg HKLM)) "Language dialog: a zh-TW display language selects 繁體中文 ('$d'); Cancel exits 4 and installs nothing"
+    foreach ($c in @(@('en', 'English', 'en-US'), @('hk', '繁體中文', 'zh-HK'), @('cn', 'English', 'zh-CN'))) {
+        $p = Launch (Join-Path $public "setup-lang-$($c[0]).exe")
+        $d = Language $p -Cancel
+        Check ($d -eq $c[1] -and (Finish $p) -eq 4) "Language dialog: a $($c[2]) display language selects $($c[1]) ('$d')"
+    }
+
+    # New installation in English; Start InstanceHarbor stays checked.
+    $p = Launch $setupA
+    Language $p 'English' | Out-Null
+    $t = Ui $p
+    Check ($t -match 'Welcome to InstanceHarbor' -and $t -notmatch '歡迎') 'English chosen: the welcome page is English'
+    Click $p 1 'Next (welcome)'
+    $t = Ui $p
+    Check ($t -match 'Choose who can use InstanceHarbor') 'English chosen: the scope page is English'
+    Click $p 1 'Next (scope: only for me)'
+    Click $p 1 'Next (folder)'
+    $since = Get-Date
+    $f = Finish-Page $p $true
+    Check ($f.checked -and $f.text -match 'InstanceHarbor is installed' -and $f.text -match "InstanceHarbor $($e.Invoke($va)) has been installed in:" -and $f.text -match 'Start InstanceHarbor' -and $f.text -match 'Finish') 'Finish page after a new installation (English, Start InstanceHarbor checked by default)'
+    $code = Finish $p 30
+    $gui = Started-Gui $userRoot $since
+    Check ($code -eq 0 -and $gui) 'Finish with Start InstanceHarbor checked starts InstanceHarbor (exit 0)'
+    Close-Gui $userRoot
+
+    # A second run asks again; the repair keeps the default Traditional Chinese, unchecked.
+    $p = Launch $setupA
+    $d = Language $p
+    $m = [SetupUi]::MessageText($p.Id); Log "message: $m"
+    Check ($d -eq '繁體中文' -and $m -match '要重新安裝程式檔案（修復）嗎') 'A second run asks for the language again; the repair question uses it'
+    Click $p 6 'Yes (repair)'
+    $t = Ui $p
+    Check ($t -match '歡迎使用') 'Traditional Chinese: the welcome page'
+    Click $p 1 'Next (welcome)'
+    $f = Finish-Page $p $false
+    Check ($f.checked -and $f.text -match 'InstanceHarbor 修復完成' -and $f.text -match "已重新安裝 InstanceHarbor $($e.Invoke($va)) 的程式檔案" -and $f.text -match '啟動 InstanceHarbor' -and $f.text -match '完成') 'Finish page after a repair (Traditional Chinese)'
+    $code = Finish $p 30
+    Start-Sleep -Seconds 10
+    Check ($code -eq 0 -and (Gui-Procs $userRoot).Count -eq 0) 'Finish with Start InstanceHarbor unchecked starts nothing (exit 0)'
+
+    # An update chosen in English: the question before the first page is English too.
+    $p = Launch $setupB
+    Language $p 'English' | Out-Null
+    $m = [SetupUi]::MessageText($p.Id); Log "message: $m"
+    Check ($m -match "InstanceHarbor $($e.Invoke($va)) is installed\.\s+Update it to $($e.Invoke($vb))\?") 'English chosen on a Traditional Chinese Windows: the update question is English'
+    Click $p 6 'Yes (update)'
+    Click $p 1 'Next (welcome)'
+    $f = Finish-Page $p $false
+    Check ($f.text -match 'InstanceHarbor is updated' -and $f.text -match "updated from $($e.Invoke($va)) to $($e.Invoke($vb))") 'Finish page after an update (English)'
+    Check ((Finish $p 30) -eq 0 -and (Reg HKCU).DisplayVersion -eq $vb) 'Interactive update finished (exit 0)'
+    # Silent: no dialog, no finish page, nothing starts; the exit codes stay the same.
+    Check ((Setup $setupB '/S') -eq 0 -and (Gui-Procs $userRoot).Count -eq 0) 'Silent repair: no language dialog or finish page, nothing starts (exit 0)'
+    Check ((Setup $setupA '/S') -eq 4 -and (Reg HKCU).DisplayVersion -eq $vb) 'Silent downgrade is still refused (4)'
+    Uninstall $userRoot
+    Check (!(Reg HKCU) -and (Gui-Procs $userRoot).Count -eq 0) 'Uninstalled after the finish page cases'
+
+    # Update from the released version while it runs, like the GUI's update (#65).
+    if (!$vp) { Log 'SKIP update from a released Setup: no -PreviousSetup'; return }
+    Check ((Setup $setupPrev '/S') -eq 0 -and (Reg HKCU).DisplayVersion -eq $vp) "The released Setup $vp installs silently for the current user"
+    $old = Gui $userRoot
+    $p = Launch $setupB
+    Language $p 'English' | Out-Null
+    $m = [SetupUi]::MessageText($p.Id); Log "message: $m"
+    Check ($m -match "InstanceHarbor $($e.Invoke($vp)) is installed\.\s+Update it to $($e.Invoke($vb))\?") "Update from $vp asks in English"
+    Click $p 6 'Yes (update)'
+    Click $p 1 'Next (welcome)'
+    $since = Get-Date
+    $f = Finish-Page $p $true 120
+    Check ($old.HasExited -and $f.checked -and $f.text -match "updated from $($e.Invoke($vp)) to $($e.Invoke($vb))") "Update from $vp closes InstanceHarbor and shows the finish page"
+    $code = Finish $p 30
+    $gui = Started-Gui $userRoot $since
+    Check ($code -eq 0 -and $gui -and (Reg HKCU).DisplayVersion -eq $vb) "After the update from $vp, Finish starts InstanceHarbor again"
+    Close-Gui $userRoot
+    Uninstall $userRoot
+    Check (!(Reg HKCU)) "Uninstalled after the update from $vp"
+}
+
+# The finish page without administrator rights (UAC on, medium integrity): InstanceHarbor
+# must start with the signed-in user's rights, also after an installation for all users.
+function Phase-FinishMedium {
+    $e = [regex]::Escape
+    # Only for me: Setup runs without administrator rights and starts it itself.
+    $p = Launch $setupA
+    Language $p 'English' | Out-Null
+    Click $p 1 'Next (welcome)'
+    Click $p 1 'Next (scope: only for me)'
+    Click $p 1 'Next (folder)'
+    $since = Get-Date
+    $f = Finish-Page $p $true
+    $code = Finish $p 30
+    $gui = Started-Gui $userRoot $since
+    Check ($f.checked -and $code -eq 0 -and (Not-Elevated $gui)) 'Only for me without administrator rights: Finish starts InstanceHarbor, not elevated (medium integrity)'
+    Close-Gui $userRoot
+    Uninstall $userRoot
+
+    # For all users through the scope page: the elevated copy continues in the chosen
+    # language and asks the first copy to start InstanceHarbor.
+    $p = Launch $setupA
+    Language $p 'English' | Out-Null
+    Click $p 1 'Next (welcome)'
+    ClickText $p 'For all users'
+    Click $p 1 'Next (scope)'
+    $since = Get-Date
+    $d = Drive-Elevated 'setup-a.exe' @('next', 'finish:1')
+    $code = Finish $p 60
+    $gui = Started-Gui $machineRoot $since
+    Check ($d -match '/Lang=1033' -and $d -match 'page: .*Setup installs InstanceHarbor in the following folder') 'The elevated copy continues in the chosen language (/Lang=1033, English folder page)'
+    Check ($d -match 'finish checked=1: .*InstanceHarbor is installed' -and $d -match 'elevated exit 6') 'The elevated finish page asks the first copy to start InstanceHarbor (internal exit 6)'
+    Check ($code -eq 0 -and (Reg HKLM).InstallLocation -eq $machineRoot -and (Not-Elevated $gui)) 'For all users: the first copy starts InstanceHarbor with the signed-in user''s rights, not elevated, and exits 0'
+    Close-Gui $machineRoot
+
+    # A repair for all users (elevated in .onGUIInit), unchecked: nothing starts.
+    $p = Launch $setupA
+    Language $p | Out-Null
+    $d = Drive-Elevated 'setup-a.exe' @('yes', 'next', 'finish:0')
+    $code = Finish $p 60
+    Start-Sleep -Seconds 10
+    Check ($d -match '/Lang=1028' -and $d -match 'message: .*要重新安裝程式檔案（修復）嗎' -and $d -match 'InstanceHarbor 修復完成' -and $d -match 'elevated exit 0') 'Repair for all users: the elevated copy asks in the chosen Traditional Chinese'
+    Check ($code -eq 0 -and (Gui-Procs $machineRoot).Count -eq 0) 'Repair for all users with Start InstanceHarbor unchecked: nothing starts (exit 0)'
+    Check ((Setup $setupA '/S') -eq 0 -and (Gui-Procs $machineRoot).Count -eq 0) 'Silent repair for all users from medium integrity: exit 0, nothing starts'
+    Uninstall $machineRoot
+    Check (!(Reg HKLM)) 'Uninstalled for all users after the finish page cases'
+
+    # Update for all users from the released version while it runs, started like the GUI's
+    # update (CreateProcess, no arguments).
+    if (!$vp) { Log 'SKIP update for all users from a released Setup: no -PreviousSetup'; return }
+    Check ((Setup $setupPrev '/S /AllUsers') -eq 0 -and (Reg HKLM).DisplayVersion -eq $vp) "The released Setup $vp installs silently for all users"
+    $old = Gui $machineRoot
+    $p = Launch $setupB
+    Language $p | Out-Null
+    $since = Get-Date
+    $d = Drive-Elevated 'setup-b.exe' @('yes', 'next', 'finish:1') 180
+    $code = Finish $p 60
+    $gui = Started-Gui $machineRoot $since
+    Check ($d -match "message: .*已安裝 InstanceHarbor $($e.Invoke($vp))" -and $d -match "InstanceHarbor 已從 $($e.Invoke($vp)) 更新為 $($e.Invoke($vb))" -and $d -match 'elevated exit 6') "Update for all users from ${vp}: the elevated copy asks and finishes in Traditional Chinese"
+    Check ($old.HasExited -and $code -eq 0 -and (Reg HKLM).DisplayVersion -eq $vb -and (Not-Elevated $gui)) "After the update for all users from $vp, InstanceHarbor starts again without administrator rights"
+    Close-Gui $machineRoot
+    Uninstall $machineRoot
+    Check (!(Reg HKLM)) "Uninstalled for all users after the update from $vp"
+}
+
+# The English texts: each Setup chooses English in its language dialog (#149), which also
+# covers the messages that come before the first page.
 function Phase-English {
-    Log 'English candidate: preparing'
+    Log 'English: preparing'
     Ensure-Std
     New-Item -ItemType Directory -Path 'C:\IH-used' -Force | Out-Null
     Set-Content -LiteralPath 'C:\IH-used\notes.txt' -Value 'not InstanceHarbor'
-    Log 'English candidate: interactive pages'
-    $p = Launch $setupEn
-    Start-Sleep -Seconds 4
-    Log "setup-en #$($p.Id) exited=$($p.HasExited)"
+    Log 'English: interactive pages'
+    $p = Launch $setupB
+    Language $p 'English' | Out-Null
     Click $p 1 'Next (welcome)'
     $t = Ui $p
     Shot 'en-scope-page'
@@ -602,23 +924,23 @@ function Phase-English {
     Click $p 2 'Cancel'
     Check ((Finish $p) -eq 4 -and !(Reg HKCU) -and !(Reg HKLM)) 'English: Cancel installs nothing'
 
-    $p = Launch $setupEn '/AllUsers /CurrentUser'
-    Start-Sleep -Seconds 4
+    $p = Launch $setupB '/AllUsers /CurrentUser'
+    Language $p 'English' | Out-Null
     $m = [SetupUi]::MessageText($p.Id); Log "message: $m"
     Click $p 2 'OK'
     Check ($m -match 'Use only one of /AllUsers and /CurrentUser' -and (Finish $p) -eq 2) 'English: /AllUsers with /CurrentUser is explained (2)'
 
-    Check ((Setup $setupEn '/S /AllUsers') -eq 0 -and (Reg HKLM).InstallLocation -eq $machineRoot) 'English candidate installs for all users'
-    $p = Launch $setupEn '/CurrentUser'
-    Start-Sleep -Seconds 4
+    Check ((Setup $setupB '/S /AllUsers') -eq 0 -and (Reg HKLM).InstallLocation -eq $machineRoot) 'English: silent install for all users'
+    $p = Launch $setupB '/CurrentUser'
+    Language $p 'English' | Out-Null
     $m = [SetupUi]::MessageText($p.Id); Log "message: $m"
     Click $p 2 'OK'
     Check ($m -match 'InstanceHarbor is already installed for all users of this computer' -and $m -match 'To install it only for you, uninstall it first' -and (Finish $p) -eq 2 -and !(Reg HKCU)) 'English: the other scope is explained (2)'
 
     Prepare-Fake $machineRoot $ws 25599
     Start-Fake $machineRoot $ws
-    $p = Launch $setupEn
-    Start-Sleep -Seconds 4
+    $p = Launch $setupB
+    Language $p 'English' | Out-Null
     $t = Ui $p
     Click $p 6 'Yes (repair)'
     Click $p 1 'Next (welcome)'
@@ -630,10 +952,10 @@ function Phase-English {
     $until = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $until -and !$p.HasExited -and ![SetupUi]::Enabled($p.Id, 1)) { Start-Sleep -Milliseconds 500 }
     Start-Sleep -Seconds 8
-    Click $p 1 'Finish'
+    Finish-Page $p $false | Out-Null
     Check ((Finish $p 30) -eq 0) 'English: the repair continues after the server stopped'
     Uninstall $machineRoot
-    Check (!(Reg HKLM) -and !(Test-Path -LiteralPath $machineRoot)) 'English candidate uninstalled'
+    Check (!(Reg HKLM) -and !(Test-Path -LiteralPath $machineRoot)) 'English: uninstalled'
 }
 
 # Turns UAC on for the next phase and restarts the Sandbox.
@@ -675,6 +997,7 @@ function Phase-Medium {
     Log "integrity $level"
     Check ($level -eq 'Medium') 'The UAC phase runs without administrator rights (medium integrity)'
     if (Test-Path -LiteralPath (Join-Path $in 'only-extra.txt')) { Phase-Consent; return }
+    if (Test-Path -LiteralPath (Join-Path $in 'only-finish.txt')) { Phase-FinishMedium; return }
     Check ((Setup $setupA '/S') -eq 0 -and (Reg HKCU).InstallLocation -eq $userRoot) 'Per-user install needs no elevation'
     Uninstall $userRoot
     Check (!(Reg HKCU) -and !(Test-Path -LiteralPath $userRoot)) 'Per-user uninstall needs no elevation'
@@ -687,7 +1010,7 @@ function Phase-Medium {
 
     # Interactive: "for all users" restarts Setup elevated, which continues at the folder page.
     $p = Start-Process -FilePath $setupA -PassThru
-    Start-Sleep -Seconds 4
+    Language $p | Out-Null
     Click $p 1 'Next (welcome)'
     ClickText $p 'For all users|為這台電腦的所有使用者安裝'
     Start-Sleep -Seconds 1
@@ -705,6 +1028,7 @@ function Phase-Medium {
     [void]$p.WaitForExit(15000)
     Log "first copy after the elevated copy ended: exited=$($p.HasExited) code=$(if ($p.HasExited) { $p.ExitCode })"
     Check ($p.HasExited -and !(Reg HKLM)) 'The first copy ends with the elevated copy'
+    Phase-FinishMedium
 
     # The prompt itself, and a refused prompt. An elevated helper (started while
     # administrators are still elevated without a prompt) turns the prompt on, and ends each
@@ -732,7 +1056,7 @@ Add-Content -LiteralPath '$helperLog' -Value "prompt off `$(Get-Date -Format HH:
     $until = (Get-Date).AddSeconds(30)
     while (!(Test-Path -LiteralPath $helperLog) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
     $p = Start-Process -FilePath $setupA -PassThru
-    Start-Sleep -Seconds 4
+    Language $p | Out-Null
     Click $p 1 'Next (welcome)'
     ClickText $p 'For all users|為這台電腦的所有使用者安裝'
     Click $p 1 'Next (scope)'
@@ -924,9 +1248,9 @@ function Agent([string]$code, [int]$seconds = 90) {
 }
 function Consent-Action([string]$action) { Set-Content -LiteralPath (Join-Path $agentDir 'action.txt') -Value $action; Log "consent action: $action" }
 # Starts an interactive Setup, chooses all users and waits for its message after the prompt.
-function Scope-AllUsers([string]$exe) {
+function Scope-AllUsers([string]$exe, [string]$language = '') {
     $p = Launch $exe
-    Start-Sleep -Seconds 4
+    Language $p $language | Out-Null
     Click $p 1 'Next (welcome)'
     ClickText $p 'For all users|為這台電腦的所有使用者安裝'
     Click $p 1 'Next (scope)'
@@ -987,7 +1311,7 @@ function Phase-Consent {
         Check ((Finish $r.p) -eq 4 -and !(Reg HKLM) -and !(Test-Path -LiteralPath $machineRoot)) 'After No, Cancel exits 4 and nothing is installed'
         $code = Setup $setupA '/S /AllUsers'
         Check ($code -eq 4 -and !(Reg HKLM) -and !(Test-Path -LiteralPath $machineRoot)) "Silent install for all users: No in the UAC prompt exits 4 and changes nothing (exit $code)"
-        $r = Scope-AllUsers $setupEn
+        $r = Scope-AllUsers $setupA 'English'
         Check ($r.m -match 'An installation for all users needs administrator approval, which was not given\. Nothing was changed\.') 'English: No in the UAC prompt'
         Click $r.p 2 'OK'
         $t = Ui $r.p
@@ -995,7 +1319,7 @@ function Phase-Consent {
         Click $r.p 2 'Cancel'
         [void](Finish $r.p)
         Consent-Action 'kill'
-        $r = Scope-AllUsers $setupEn
+        $r = Scope-AllUsers $setupA 'English'
         Check ($r.m -match 'Setup could not start with administrator rights\. Nothing was changed\.') 'English: an ended UAC prompt (Setup could not elevate)'
         Click $r.p 2 'OK'
         Click $r.p 2 'Cancel'

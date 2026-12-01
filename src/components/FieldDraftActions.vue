@@ -6,8 +6,10 @@ withDefaults(defineProps<{
   field: string
   label: string
   canRestoreDefault?: boolean
+  /** 'global': the field is cleared to use the global value (#150). */
+  restoreKind?: 'default' | 'global'
   canUndo: boolean
-}>(), { canRestoreDefault: undefined })
+}>(), { canRestoreDefault: undefined, restoreKind: 'default' })
 const emit = defineEmits<{ 'restore-default': []; undo: [] }>()
 const { t } = useAppLanguage()
 </script>
@@ -16,8 +18,8 @@ const { t } = useAppLanguage()
   <div class="field-draft-actions">
     <button v-if="canRestoreDefault !== undefined" type="button"
       data-field-action="restore-default" :aria-controls="field" :disabled="!canRestoreDefault"
-      :aria-label="t('settings.javaRestoreField', { field: label })"
-      :title="t('settings.javaRestoreFieldHelp')" @click="emit('restore-default')">
+      :aria-label="t(restoreKind === 'global' ? 'settings.javaInheritField' : 'settings.javaRestoreField', { field: label })"
+      :title="t(restoreKind === 'global' ? 'settings.javaInheritFieldHelp' : 'settings.javaRestoreFieldHelp')" @click="emit('restore-default')">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
         <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />

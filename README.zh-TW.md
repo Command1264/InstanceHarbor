@@ -8,7 +8,7 @@ InstanceHarbor 是在自己電腦上執行 Minecraft 伺服器的 Windows 桌面
 
 ## 功能
 
-- **建立或帶入伺服器**：用 Paper 或 Folia 的官方版本，或自己的 JAR 建立伺服器。也可以新增本機任何位置的管理資料夾，InstanceHarbor 會找出裡面的伺服器。
+- **建立或帶入伺服器**：用 Paper、Folia 或 Purpur 的官方版本，或自己的 JAR 建立伺服器。也可以新增本機任何位置的管理資料夾，InstanceHarbor 會找出裡面的伺服器。
 - **支援常見核心**：Paper、Folia、Purpur 等 Paper 分支、Spigot 與 CraftBukkit，以及 Velocity 代理，Minecraft 版本從 1.8.8 到 26.x。核心 JAR 不限檔名。
 - **內建後台**：每台伺服器都在 InstanceHarbor 的後台執行，可以直接輸入指令。關閉視窗後，伺服器仍會繼續執行。
 - **啟動、停止與重新啟動**：可以操作單台或多台，可設定當機後自動重新啟動，每個步驟都記錄在操作紀錄。
@@ -87,7 +87,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 ## 文件
 
 - [開發指南](docs/development.md)：功能細節、建置、測試、隔離驗收、儲存位置與回退。
-- [1.3.0 發行說明](docs/windows-1.3.0.md)。先前的 [1.2.0 發行說明](docs/windows-1.2.0.md)、[1.1.0 發行說明](docs/windows-1.1.0.md)、[1.0.1 發行說明](docs/windows-1.0.1.md)、[1.0.0 發行說明](docs/windows-1.0.0.md) 與 [1.0.0-rc2 預發行說明](docs/windows-rc2.md) 保留供參考。
+- [1.4.0 發行說明](docs/windows-1.4.0.md)。先前的 [1.3.0 發行說明](docs/windows-1.3.0.md)、[1.2.0 發行說明](docs/windows-1.2.0.md)、[1.1.0 發行說明](docs/windows-1.1.0.md)、[1.0.1 發行說明](docs/windows-1.0.1.md)、[1.0.0 發行說明](docs/windows-1.0.0.md) 與 [1.0.0-rc2 預發行說明](docs/windows-rc2.md) 保留供參考。
 - [Windows 發行與授權](docs/windows-distribution-licenses.md)（英文）：如何建置發行版，以及第三方授權通知與對應的 MPL 原始碼。
 
 問題回報與建議請到 [GitHub Issues](https://github.com/Command1264/InstanceHarbor/issues)。

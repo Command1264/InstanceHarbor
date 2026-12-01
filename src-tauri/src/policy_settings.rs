@@ -324,15 +324,6 @@ fn save_initialization(root: &Path, input: &str) -> Result<Value> {
     initialization_response(&readback, profile)
 }
 
-pub(super) fn write_creation_settings(
-    root: &Path,
-    stage: &Path,
-    port: u16,
-    core: &CoreProfile,
-) -> Result<()> {
-    write_creation_settings_for(root, stage, port, core, true)
-}
-
 pub(super) fn write_creation_settings_for(
     root: &Path,
     stage: &Path,
