@@ -2,6 +2,8 @@
 export const settingsMessages = {
   'settingsPage.themePreviewFailed': ['無法預覽視窗主題：{reason}', 'Could not preview the window theme: {reason}'],
   'settingsPage.saveOrRestoreFirst': ['請先儲存或還原這個版本的變更。', 'Save or restore the changes for this version first.'],
+  'settingsPage.worldRuleProfileUnverified': ['核心與 Minecraft 版本尚未核對，無法判斷哪些遊戲規則可以在這裡編輯。使用內建清單中的核心後即可編輯；也可以在主控台用指令修改。', 'The core and Minecraft version are not verified, so InstanceHarbor cannot tell which game rules can be edited here. Use a core from the built-in list to edit them here, or change them with commands in the console.'],
+  'settingsPage.worldRuleCoreChanged': ['核心檔案已變更，請先按核心的「檢查更新」重新核對，再編輯遊戲規則。', 'The core file changed. Use “Check for updates” on the core to verify it again, then edit game rules.'],
   'settingsPage.worldRuleRangeFailed': ['無法核對遊戲規則的可編輯範圍：{reason}', 'Could not verify which game rules can be edited: {reason}'],
   'settingsPage.yamlExternalChanges': ['發現 {count} 項外部變更', 'External changes found: {count}'],
   'settingsPage.yamlFilesChanged': ['{count} 份檔案內容有變更', 'Files with changed content: {count}'],

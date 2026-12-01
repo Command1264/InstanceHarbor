@@ -23,6 +23,7 @@ import TestAdminFields, { type LuckPermsArtifact, type TestAdministrator } from 
 import { isWorldRule, policyLabel, validWorldRuleValue, verifiedWorldRuleReceipt, type InitializationSnapshot, type PolicyProfile, type WorldLiveValue, type WorldPreview, type WorldRuleSaveReceipt, type WorldSnapshot } from './policy-settings'
 import { applySelectionOpacity, refreshSelectionColor, refreshSelectionTheme, resolveSelectionColor, resolveSelectionOpacity, resolveTheme } from './theme'
 import { displayPath } from './path-display'
+import { worldLiveIssueId } from './world-live-issue'
 import { errorText, manage, nativeBridge, rawError, type InstanceMeta, type Jvm, type AutoRestart, type AutoRestartStatus, type LifecycleTiming, type InstanceSettings, type JavaCandidate, type Preferences, type PreferencesSnapshot } from './manager'
 import { pageHidden } from './page-visibility'
 import { advancedLines, effectiveJvm, jvmArguments, type GlobalJvm, type Inherited } from './jvm-inheritance'
@@ -551,6 +552,9 @@ async function prepareScopeSave(){
 const world = ref<WorldSnapshot>()
 const worldLiveValues = ref<Record<string, WorldLiveValue>>({})
 const worldLiveError = ref('')
+// A core that cannot be matched to a known version is a server state with its
+// own top-of-tab hint, so it gets an explanation rather than a red error.
+const worldLiveNotice = ref('')
 let worldLiveEpoch = 0
 async function readWorldLive() {
   if (!props.instance || !props.connected) return
@@ -562,10 +566,13 @@ async function readWorldLive() {
     if (current()) {
       if (JSON.stringify(worldLiveValues.value) !== JSON.stringify(values)) worldLiveValues.value = values
       worldLiveError.value = ''
+      worldLiveNotice.value = ''
     }
   } catch (failure) {
-    if (current() && !Object.keys(worldLiveValues.value).length)
-      worldLiveError.value = t('settingsPage.worldRuleRangeFailed', { reason: errorText(failure) })
+    if (!current() || Object.keys(worldLiveValues.value).length) return
+    const issue = worldLiveIssueId(rawError(failure))
+    worldLiveNotice.value = issue ? t(issue) : ''
+    worldLiveError.value = issue ? '' : t('settingsPage.worldRuleRangeFailed', { reason: errorText(failure) })
   }
 }
 // Rules the Host has not settled yet (a console line is still being typed, or a
@@ -728,7 +735,7 @@ onUnmounted(()=>{
   void refreshSelectionColor(props.preferences.selectionColor,nativeBridge,props.preferences.selectionOpacity)
   if(nativeBridge)void invoke('present_window',{theme:saved}).catch(e=>console.error('Could not restore the window theme',e))
 })
-watch(()=>props.instance,()=>{world.value=undefined;worldValues.value={};worldRuleDraft.value={};worldLiveValues.value={};worldLiveError.value='';worldSavePlan.value=undefined;instancePending.value=null;instanceSettingsSettled.value=false;Object.assign(settings,{name:props.instance??'',java:props.instanceMeta?.java??'',port:props.instanceMeta?.port??null,revision:'',canSelectJavaAutomatically:undefined});baseline.value='';tab.value=props.instance?'java':updateTabRequested.value?'about':'appearance';if(!props.instance)updateTabRequested.value=false;message.value='';error.value='';void load()})
+watch(()=>props.instance,()=>{world.value=undefined;worldValues.value={};worldRuleDraft.value={};worldLiveValues.value={};worldLiveError.value='';worldLiveNotice.value='';worldSavePlan.value=undefined;instancePending.value=null;instanceSettingsSettled.value=false;Object.assign(settings,{name:props.instance??'',java:props.instanceMeta?.java??'',port:props.instanceMeta?.port??null,revision:'',canSelectJavaAutomatically:undefined});baseline.value='';tab.value=props.instance?'java':updateTabRequested.value?'about':'appearance';if(!props.instance)updateTabRequested.value=false;message.value='';error.value='';void load()})
 watch([() => props.instanceState, () => props.instanceRun], ([state]) => {
   if (tab.value === 'world' && (state === 'Stopped' || state === 'Listening') && !saving.value) void load()
   else if (state === 'Stopped' && !dirty.value && !saving.value) void load()
@@ -1474,6 +1481,7 @@ void load()
             <p v-else-if="!world.yamlPreflight" class="hint">{{ t('settingsPage.yamlRecheck') }}</p>
             <p v-else-if="!world.yamlPreflight.changes.length && !world.yamlPreflight.filesChanged?.length" class="hint">{{ t('settingsPage.yamlMatches') }}</p>
           </details>
+          <p v-if="worldLiveNotice" class="hint" role="status">{{ worldLiveNotice }}</p>
           <p v-if="worldLiveError" class="form-error" role="alert">{{ worldLiveError }}</p>
           <WorldLiveControls v-if="instance" :name="instance" :run="instanceRun" :ready="!!worldCommandReady"
             :supported="!!worldLiveValues.initialTime" :connected="connected" :saving="saving" @mutating="emit('mutating')"/>
