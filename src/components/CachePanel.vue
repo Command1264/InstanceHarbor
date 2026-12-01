@@ -4,6 +4,7 @@ import { useAppLanguage, type MessageId } from '../i18n'
 import { errorText, manage, rawError } from '../manager'
 import { displayPath } from '../path-display'
 import { cacheReasonId, formatBytes, type CacheCategory, type CacheItem, type CachePreview, type CacheResult } from '../cache-cleanup'
+import { keptCoreText } from '../shared-core'
 import OperationButton from './OperationButton.vue'
 import OverlayScroll from './OverlayScroll.vue'
 
@@ -48,6 +49,7 @@ function stateText(item: CacheItem) {
   if (item.state === 'inUse') return t('components.cache.inUse')
   if (item.state === 'scheduled') return item.reason ? t('components.cache.scheduledFailed', { reason: reasonText(item.reason) }) : t('components.cache.scheduled')
   if (item.state === 'unavailable') return reasonText(item.reason)
+  if (item.state === 'kept') return keptCoreText(item, t)
   return ''
 }
 function outcomeText(result: CacheResult) {

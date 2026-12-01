@@ -68,6 +68,7 @@ fn project(
     let mut rows = Vec::new();
     let mut instances = Vec::new();
     let mut issues = Vec::new();
+    let registered = include_metadata.then(|| shared_core::registered(root));
     for (path, bytes) in records {
         let name = path
             .file_stem()
@@ -126,10 +127,10 @@ fn project(
                 "state":"StateUnconfirmed","ownerPid":null,"stopToken":null,"run":null,
                 "stateIssue":report(&error)}),
         };
-        if include_metadata {
+        if let Some(registered) = &registered {
             // The observed state stays usable when only the directory cannot be resolved.
             match managed_directory(root, &config.name, config.directory.as_deref()) {
-                Ok(directory) => instances.push(presentation::instance_metadata(root, &config, &directory)),
+                Ok(directory) => instances.push(presentation::instance_metadata(root, &config, &directory, registered)),
                 Err(error) => {
                     report(&error);
                 }

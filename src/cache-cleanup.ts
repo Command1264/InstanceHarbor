@@ -1,8 +1,9 @@
 import type { MessageId } from './i18n'
 
 export type CacheCategory = 'download' | 'legacyWebView' | 'webView' | 'sharedCore'
-export type CacheState = 'ready' | 'inUse' | 'scheduled' | 'unavailable'
-export type CacheItem = { category: CacheCategory; path: string; bytes: number; complete: boolean; state: CacheState; reason?: string }
+export type CacheState = 'ready' | 'inUse' | 'scheduled' | 'unavailable' | 'kept'
+/** `archived` and `elsewhere` count the other names of a kept shared core (#156). */
+export type CacheItem = { category: CacheCategory; path: string; bytes: number; complete: boolean; state: CacheState; reason?: string; archived?: number; elsewhere?: number }
 export type CachePreview = { items: CacheItem[]; revision: string }
 export type CacheResult = { category: CacheCategory; path: string; bytes: number; outcome: 'deleted' | 'scheduled' | 'failed'; reason?: string }
 

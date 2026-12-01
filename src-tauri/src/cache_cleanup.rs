@@ -7,8 +7,10 @@
 //!   (`%LOCALAPPDATA%\local.instanceharbor.v2`, development `local.instanceharbor.v2.dev`);
 //! - the current channel's WebView2 folder, which the running GUI holds open, so
 //!   clearing it only schedules the deletion for the next GUI start;
-//! - shared cores (#62), `shared-cores/<SHA-256>.jar`, that no instance names any
-//!   more: the file has only its own name and no process has it open.
+//! - shared cores (#62), `shared-cores/<SHA-256>.jar`, that no server in the list
+//!   uses (#156). One whose bytes other names still hold, such as a rebuild
+//!   archive, is listed as kept and not deleted; otherwise it is deleted when it
+//!   has only its own name and no process has it open.
 //!
 //! Each entry is checked again when it is deleted. Entries that a running job
 //! uses are skipped, and one failure does not stop the others.
@@ -40,6 +42,8 @@ enum State {
     Scheduled,
     /// Cannot be cleared from here, for example a custom WebView2 folder.
     Unavailable,
+    /// A shared core that no server uses, whose bytes other names still hold (#156).
+    Kept,
 }
 
 #[derive(Serialize, Debug)]
@@ -54,6 +58,11 @@ struct Item {
     state: State,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    /// For a kept shared core, its names in rebuild archives and elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archived: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    elsewhere: Option<u32>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -217,6 +226,8 @@ fn download_items(root: &Path) -> Result<Vec<Item>> {
             complete,
             state: if in_use { State::InUse } else { State::Ready },
             reason: None,
+            archived: None,
+            elsewhere: None,
         });
     }
     items.sort_by(|left, right| left.path.cmp(&right.path));
@@ -239,16 +250,23 @@ fn read_marker(root: &Path) -> Result<Option<Marker>> {
     serde_json::from_slice(&bytes).map(Some).map_err(|_| "InvalidWebViewCacheMarker".into())
 }
 
-/// Shared cores with only their own name (#62). One opened by a process is in use.
+/// Shared cores that no server in the list uses (#62, #156). One opened by a
+/// process is in use; one that other names hold is kept.
 fn shared_core_items(root: &Path) -> Result<Vec<Item>> {
-    Ok(shared_core::unused(root)?.into_iter().map(|core| Item {
-        category: Category::SharedCore,
-        path: path_format::display(&core.path),
-        location: core.path,
-        bytes: core.bytes,
-        complete: true,
-        state: if core.open { State::InUse } else { State::Ready },
-        reason: None,
+    let registered = shared_core::registered(root);
+    Ok(shared_core::unused(root, &registered)?.into_iter().map(|core| {
+        let held = core.holders.archived + core.holders.elsewhere > 0;
+        Item {
+            category: Category::SharedCore,
+            path: path_format::display(&core.path),
+            location: core.path,
+            bytes: core.bytes,
+            complete: true,
+            state: if held { State::Kept } else if core.open { State::InUse } else { State::Ready },
+            reason: None,
+            archived: held.then_some(core.holders.archived),
+            elsewhere: held.then_some(core.holders.elsewhere),
+        }
     }).collect())
 }
 
@@ -265,6 +283,8 @@ fn preview_items(root: &Path, places: &Places) -> Result<Vec<Item>> {
             complete,
             state: State::Ready,
             reason: None,
+            archived: None,
+            elsewhere: None,
         });
     }
     match &places.webview {
@@ -279,6 +299,8 @@ fn preview_items(root: &Path, places: &Places) -> Result<Vec<Item>> {
                 complete,
                 state: if marker.is_some() { State::Scheduled } else { State::Ready },
                 reason: marker.and_then(|marker| marker.error),
+                archived: None,
+                elsewhere: None,
             });
         }
         Err(reason) => items.push(Item {
@@ -289,6 +311,8 @@ fn preview_items(root: &Path, places: &Places) -> Result<Vec<Item>> {
             complete: true,
             state: State::Unavailable,
             reason: Some((*reason).into()),
+            archived: None,
+            elsewhere: None,
         }),
     }
     Ok(items)
@@ -498,8 +522,23 @@ mod tests {
         assert_eq!(shared_core::place(&fixture.root, &source, &sha, &link).unwrap(), shared_core::Placement::Linked);
         let shared = |preview: &Value| preview["items"].as_array().unwrap().iter()
             .filter(|item| item["category"] == "sharedCore").cloned().collect::<Vec<_>>();
-        assert!(shared(&fixture.preview(&places)).is_empty(), "an instance still names it");
+        // #156: a name outside the registered servers does not use it, but keeps it.
+        let archived = fixture.root.join("agent-rebuild-archives").join("request").join("instance").join("server.jar");
+        fs::create_dir_all(archived.parent().unwrap()).unwrap();
+        shared_core::place(&fixture.root, &source, &sha, &archived).unwrap();
+        let kept = shared(&fixture.preview(&places));
+        assert_eq!((kept.len(), &kept[0]["state"], &kept[0]["archived"], &kept[0]["elsewhere"]), (1, &json!("kept"), &json!(1), &json!(1)));
+        let revision = fixture.preview(&places)["revision"].as_str().unwrap().to_owned();
+        let result = clear(&fixture.root, &places, &json!({"revision":revision}).to_string()).unwrap();
+        assert!(!result["results"].as_array().unwrap().iter().any(|row| row["category"] == "sharedCore"), "a kept core is not cleared");
+        assert!(fixture.root.join("shared-cores").join(format!("{sha}.jar")).exists());
+        assert_eq!(fs::read(&archived).unwrap(), b"shared core", "the archive keeps its core");
         fs::remove_file(&link).unwrap();
+        let mut permissions = fs::metadata(&archived).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&archived, permissions).unwrap();
+        fs::remove_file(&archived).unwrap();
         let listed = shared(&fixture.preview(&places));
         assert_eq!((listed.len(), &listed[0]["state"], &listed[0]["bytes"]), (1, &json!("ready"), &json!(11)));
         let reader = File::open(fixture.root.join("shared-cores").join(format!("{sha}.jar"))).unwrap();

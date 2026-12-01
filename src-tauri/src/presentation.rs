@@ -333,12 +333,21 @@ pub(super) fn console_appearance(root: &Path, name: &str, run: &str) -> Result<(
     Ok((title, preferences.language))
 }
 
-pub(super) fn instance_metadata(root: &Path, row: &Instance, path: &Path) -> Value {
+pub(super) fn instance_metadata(root: &Path, row: &Instance, path: &Path, registered: &shared_core::Registered) -> Value {
     let jar = core_artifact::jar(path, row);
     let mut core = core_metadata(row, &jar, |sha| core_maintenance::trusted_profile(row, sha));
-    // How many instances use the same shared core file (#62), counted by its names.
-    if let Some(users) = row.core_profile.as_ref().and_then(|profile| shared_core::users(root, &jar, &profile.sha256)) {
-        core["sharedUsers"] = json!(users);
+    // How many servers in the list use the same shared core file (#62). Names
+    // in rebuild archives and other folders are told apart (#156).
+    if let Some(holders) = row.core_profile.as_ref().and_then(|profile| shared_core::sharing(root, &jar, &profile.sha256, registered)) {
+        if holders.users > 0 {
+            core["sharedUsers"] = json!(holders.users);
+        }
+        if holders.archived > 0 {
+            core["sharedArchived"] = json!(holders.archived);
+        }
+        if holders.elsewhere > 0 {
+            core["sharedElsewhere"] = json!(holders.elsewhere);
+        }
     }
     json!({"name":row.name,"java":path_format::display(&row.java),"port":row.port,"path":path_format::display(&path),"core":core,
         "managementDiscovered":row.management_discovered})
