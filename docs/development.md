@@ -220,6 +220,14 @@ repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.h
   寫入 `console-viewer-page-lost`（`kind`、`reason`、`exitCode`）並結束程序，下次「開啟後台」重新啟動後台；伺服器留在 Host 繼續執行。
   WebView2 會自行重啟的 GPU、utility 等程序不算。Windows 拒絕啟動後台程式（防毒軟體、AppLocker 等）時，
   `console-open` 回報 `ConsoleViewerLaunchFailed (<Windows 錯誤>)`，GUI 顯示對應說明。
+- 一次 `console-open` 最多啟動一個後台程序（#170，`console_viewer::connect`）。Named Pipe 沒有回應但後台的 lease 仍在時
+  （後台正在關閉，或 Pipe 正在處理另一個請求），先等待而不啟動新的後台；啟動後，Manager 保留該程序的 handle 並讀取結束碼，
+  不再重複啟動。後台以 0 結束（lease 已被其他後台取得）時繼續等待那個後台回應；以其他結束碼結束時立即回報 `ConsoleViewerUnavailable`。
+- 後台程序找不到 WebView2 Runtime 時不顯示對話框（GUI 本身仍顯示對話框與下載引導），寫入 GUI 診斷紀錄
+  `console-viewer-webview2-missing` 後以專用結束碼 `VIEWER_WEBVIEW2_MISSING_EXIT` 立即結束；`console-open` 讀到這個結束碼時回報
+  `ConsoleViewerWebView2Missing`，GUI 說明需要安裝 WebView2 Runtime。過去後台停在對話框上，沒有 lease 也沒有 Pipe，
+  每按一次「開啟後台」就多出 1 到 2 個對話框與停住的後台程序。
+  重現方式：只讓 Manager（以及它啟動的後台）的環境帶有指向不存在資料夾的 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`，再按「開啟後台」。
 - 結束看門狗：主視窗關閉後，GUI 暫停向 Manager 登記，避免重新啟動使用者剛結束的 Manager。
   10 秒後程序仍在、且已沒有任何可見視窗時，記錄 `gui-exit-watchdog` 並直接結束程序；仍有可見視窗代表關閉被取消，看門狗解除。
   開發版可設定環境變數 `IH_DEV_HANG_ON_EXIT=1` 啟動 GUI，讓程序在結束時卡住，用來驗證看門狗。

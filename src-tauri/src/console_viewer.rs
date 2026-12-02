@@ -21,6 +21,10 @@ fn endpoint(root: &Path) -> Result<String> {
     Ok(format!(r"\\.\pipe\instanceharbor-viewer-{scope}"))
 }
 
+/// A viewer that cannot find the WebView2 Runtime ends with this code instead of showing the
+/// GUI's dialog (#170), so `console-open` can say what to install. Reads "IHW2".
+pub const VIEWER_WEBVIEW2_MISSING_EXIT: u32 = 0x4948_5732;
+
 /// The session mutex a running viewer holds for its workspace.
 fn lease_name(pipe: &str) -> Result<String> {
     Ok(format!(r"Local\{}", pipe.rsplit('\\').next().ok_or("InvalidConsolePipe")?))
@@ -278,18 +282,40 @@ pub(super) fn open(root: &Path, name: &str, run: &str) -> Result<Value> {
         version: 0,
     })
     .map_err(fail)?;
+    let lease = lease_name(&pipe)?;
     let _opening = OPEN.lock().map_err(fail)?;
-    let deadline = Instant::now() + OPEN_WAIT;
-    let mut next_launch = Instant::now();
+    let pid = connect(
+        OPEN_WAIT,
+        || host_pipe::local_request_executable(&pipe, &gui, &frame),
+        || gui_singleton::exists_named(&lease).map_err(fail),
+        || launch_detached_process(&gui, root, "native-console").map_err(launch_failed),
+        process_exit_code,
+    )?;
+    Ok(json!({"run":run, "viewerPid":pid}))
+}
+
+/// One `console-open` against the viewer pipe; `Ok` is the viewer's process id. It starts at
+/// most one viewer (#170): a viewer that ends at once is reported, not started again, and a
+/// viewer that still holds the lease (closing, or its pipe busy with another request) is
+/// awaited instead of joined by a second one.
+fn connect<P>(
+    wait: Duration,
+    mut request: impl FnMut() -> Result<(u32, String)>,
+    mut viewer_running: impl FnMut() -> Result<bool>,
+    mut launch: impl FnMut() -> Result<P>,
+    mut exit_code: impl FnMut(&P) -> Result<Option<u32>>,
+) -> Result<u32> {
+    let deadline = Instant::now() + wait;
+    let mut launched = None;
     // A viewer answered but its window was not up yet; the tab waits there.
     let mut queued = false;
     loop {
-        match host_pipe::local_request_executable(&pipe, &gui, &frame) {
+        match request() {
             Ok((pid, reply)) => {
                 let reply: Value = serde_json::from_str(&reply).map_err(fail)?;
                 // `ready` is missing only from viewers older than this check.
                 if reply["ok"] == true && reply["ready"] != false {
-                    return Ok(json!({"run":run, "viewerPid":pid}));
+                    return Ok(pid);
                 }
                 if reply["ok"] == true {
                     queued = true;
@@ -302,12 +328,19 @@ pub(super) fn open(root: &Path, name: &str, run: &str) -> Result<Value> {
                     }
                 }
             }
-            Err(error) if error == "ManagerPipeUnavailable" => {
-                if Instant::now() >= next_launch {
-                    launch_detached(&gui, root, "native-console").map_err(launch_failed)?;
-                    next_launch = Instant::now() + Duration::from_secs(2);
+            Err(error) if error == "ManagerPipeUnavailable" => match &launched {
+                None => {
+                    if !viewer_running()? {
+                        launched = Some(launch()?);
+                    }
                 }
-            }
+                // 0: another viewer took the lease first; its pipe answers soon.
+                Some(process) => match exit_code(process)? {
+                    Some(VIEWER_WEBVIEW2_MISSING_EXIT) => return Err("ConsoleViewerWebView2Missing".into()),
+                    Some(code) if code != 0 => return Err("ConsoleViewerUnavailable".into()),
+                    _ => {}
+                },
+            },
             Err(error) => return Err(error),
         }
         if Instant::now() >= deadline {
@@ -362,7 +395,83 @@ mod tests {
             "ConsoleViewerLaunchFailed (Access is denied. (os error 5))"
         );
         let source = include_str!("console_viewer.rs");
-        assert!(source.contains(r#"launch_detached(&gui, root, "native-console").map_err(launch_failed)?;"#));
+        assert!(source.contains(r#"launch_detached_process(&gui, root, "native-console").map_err(launch_failed)"#));
+    }
+
+    /// One `console-open` against a pipe that never answers. Returns the result and how
+    /// many viewers it started.
+    fn unanswered(
+        wait: Duration,
+        mut running: impl FnMut() -> bool,
+        mut exit_code: impl FnMut() -> Option<u32>,
+    ) -> (Result<u32>, usize) {
+        let launches = std::cell::Cell::new(0);
+        let result = connect(
+            wait,
+            || Err("ManagerPipeUnavailable".into()),
+            || Ok(running()),
+            || {
+                launches.set(launches.get() + 1);
+                Ok(())
+            },
+            |_: &()| Ok(exit_code()),
+        );
+        (result, launches.get())
+    }
+
+    #[test]
+    fn a_viewer_without_webview2_is_reported_and_started_only_once() {
+        // #170: each click used to leave one or two viewers waiting on a WebView2 dialog.
+        let (result, launches) = unanswered(OPEN_WAIT, || false, || Some(VIEWER_WEBVIEW2_MISSING_EXIT));
+        assert_eq!(result.unwrap_err(), "ConsoleViewerWebView2Missing");
+        assert_eq!(launches, 1);
+    }
+
+    #[test]
+    fn a_console_open_starts_at_most_one_viewer() {
+        // A viewer that neither answers nor ends within the wait is not started again.
+        let (result, launches) = unanswered(OPEN_WAIT + Duration::from_millis(300), || false, || None);
+        assert_eq!(result.unwrap_err(), "ConsoleViewerUnavailable");
+        assert_eq!(launches, 1);
+        // A viewer that ends at once with another failure is reported, not restarted.
+        let started = Instant::now();
+        let (result, launches) = unanswered(OPEN_WAIT, || false, || Some(1));
+        assert_eq!(result.unwrap_err(), "ConsoleViewerUnavailable");
+        assert_eq!(launches, 1);
+        assert!(started.elapsed() < OPEN_WAIT, "reported without waiting for the deadline");
+    }
+
+    #[test]
+    fn a_closing_viewer_that_still_holds_the_lease_is_awaited_before_starting_one() {
+        let mut checks = 0;
+        let (result, launches) = unanswered(Duration::from_millis(500), || {
+            checks += 1;
+            checks <= 3
+        }, || None);
+        assert_eq!(result.unwrap_err(), "ConsoleViewerUnavailable");
+        assert_eq!(launches, 1, "started once the lease was released");
+        let (_, launches) = unanswered(Duration::from_millis(300), || true, || None);
+        assert_eq!(launches, 0, "a running viewer whose pipe is busy is not started again");
+    }
+
+    #[test]
+    fn a_started_viewer_that_answers_reports_its_process() {
+        let answered = std::cell::Cell::new(false);
+        let result = connect(
+            OPEN_WAIT,
+            || if answered.get() {
+                Ok((42, json!({"ok":true,"ready":true}).to_string()))
+            } else {
+                Err("ManagerPipeUnavailable".into())
+            },
+            || Ok(false),
+            || {
+                answered.set(true);
+                Ok(())
+            },
+            |_: &()| Ok(None),
+        );
+        assert_eq!(result, Ok(42));
     }
 
     #[test]

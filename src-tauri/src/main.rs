@@ -466,6 +466,22 @@ fn viewer_start_failed(error: &str) -> ! {
     std::process::exit(1);
 }
 
+/// The console viewer found no WebView2 Runtime (#170). It shows no dialog: `console-open`
+/// reads the exit code and the GUI says what to install. A viewer waiting on a dialog held
+/// neither its lease nor its pipe, so every "Open console" started another one.
+#[cfg(windows)]
+fn viewer_webview2_missing(workspace: &str) -> ! {
+    eprintln!("InstanceHarbor server console needs the WebView2 Runtime, which was not found");
+    let workspace = std::path::Path::new(workspace);
+    if desktop_channel::validate_workspace(workspace, false).is_ok() {
+        desktop_channel::bind_workspace(workspace);
+    }
+    if let Ok(log) = diagnostics::global() {
+        diagnostic_write(log.record(json!({"type":"console-viewer-webview2-missing"})));
+    }
+    std::process::exit(instanceharbor::VIEWER_WEBVIEW2_MISSING_EXIT as i32);
+}
+
 /// The viewer's WebView2 browser or page renderer ended or hung after the window came up.
 /// The viewer would still count as ready and report opened tabs nobody can see, so it ends;
 /// the next `console-open` starts a new one. Servers keep running in their Hosts.
@@ -649,19 +665,25 @@ fn main() {
     // not keep running and block the next launch.
     startup_timing::mark("installation-lease");
     #[cfg(windows)]
-    if !webview_runtime::ensure_available() {
+    let console = match std::env::args().collect::<Vec<_>>().as_slice() {
+        [_, workspace, mode] if mode == "native-console" => Some(workspace.clone()),
+        _ => None,
+    };
+    #[cfg(windows)]
+    if !webview_runtime::ensure_available(console.is_some()) {
+        if let Some(workspace) = &console {
+            viewer_webview2_missing(workspace);
+        }
         std::process::exit(1);
     }
     startup_timing::mark("webview-runtime-checked");
     #[cfg(windows)]
-    if let [_, workspace, mode] = std::env::args().collect::<Vec<_>>().as_slice() {
-        if mode == "native-console" {
-            if let Err(error) = run_console(workspace) {
-                eprintln!("InstanceHarbor server console failed to start: {error}");
-                std::process::exit(1);
-            }
-            return;
+    if let Some(workspace) = &console {
+        if let Err(error) = run_console(workspace) {
+            eprintln!("InstanceHarbor server console failed to start: {error}");
+            std::process::exit(1);
         }
+        return;
     }
     #[cfg(windows)]
     if !desktop_channel::DEVELOPMENT
@@ -1024,6 +1046,20 @@ mod console_viewer_exit_tests {
         assert!(console.contains("webview_start::on_process_failed("));
         assert!(console.contains("webview_start::page_lost(kind)"));
         assert!(console.contains("viewer_page_lost(kind, reason, exit)"));
+    }
+
+    #[test]
+    fn a_viewer_without_webview2_records_it_and_ends_with_its_own_exit_code() {
+        // #170: console-open reads this exit code instead of starting the viewer again.
+        let main = body(&source(), "fn main(");
+        assert!(main.contains("webview_runtime::ensure_available(console.is_some())"));
+        assert!(main.contains("viewer_webview2_missing(workspace)"));
+        let missing = body(&source(), "fn viewer_webview2_missing(");
+        assert!(missing.contains(r#""type":"console-viewer-webview2-missing""#));
+        assert!(missing.contains("std::process::exit(instanceharbor::VIEWER_WEBVIEW2_MISSING_EXIT as i32)"));
+        // The development channel writes each workspace's log to its own folder.
+        let bind = missing.find("bind_workspace(").expect("binds the workspace");
+        assert!(bind < missing.find("diagnostics::global()").expect("records the event"));
     }
 
     #[test]
