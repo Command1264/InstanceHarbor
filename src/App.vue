@@ -25,6 +25,7 @@ import { ScopeCache } from './creation-scope-cache'
 import {instanceNameIssue} from './instance-name'
 import {suppressBrowserMenu} from './context-menu'
 import { batchFailureReasonId, newBatchFailures, type BatchFailure } from './operation-failures'
+import { consoleOpenFailureMessage, type ConsoleOpenFailure } from './console-open-error'
 import { diagnosticWarning, type DiagnosticStatus } from './diagnostic-warning'
 import { queuesBehindActive } from './refresh-queue'
 import { provideAppLanguage, type LanguagePreference } from './i18n'
@@ -816,15 +817,15 @@ async function openConsoles(selection:Instance[]){
   if(!targets.length)return
   openingConsoles.value=true
   try {
-    const failures:string[]=[]
+    const failures:ConsoleOpenFailure[]=[]
     for(const row of targets){
       try {
         await manage(['console-open',row.name,row.run.id])
       } catch(error) {
-        failures.push(t('app.console.failure',{name:row.name,error:errorText(error)}))
+        failures.push({name:row.name,error:errorText(error)})
       }
     }
-    if(failures.length)showOperationError(t('app.console.failed',{failures:failures.join(t('app.console.separator'))}))
+    if(failures.length)showOperationError(consoleOpenFailureMessage(t,failures))
   } finally {
     openingConsoles.value=false
   }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { translate } from './i18n.ts'
-import { consoleOpenErrorId } from './console-open-error.ts'
+import { readFileSync } from 'node:fs'
+import { consoleOpenErrorId, consoleOpenFailureMessage } from './console-open-error.ts'
 
 test('a console window that did not come up maps to its own message', () => {
   assert.equal(consoleOpenErrorId('ConsoleViewerStarting'), 'manager.error.consoleViewerStarting')
@@ -37,4 +38,32 @@ test('the console window messages tell the user what to do in both languages', (
   }
   assert.match(translate('zh-TW', 'manager.error.consoleViewerUnavailable'), /開啟後台/)
   assert.match(translate('en', 'manager.error.consoleViewerUnavailable'), /Open console/)
+})
+
+test('one failed console names the server and gives its reason on the next line', () => {
+  for (const language of ['zh-TW', 'en']) {
+    const error = translate(language, 'manager.error.consoleViewerWebView2Missing')
+    const message = consoleOpenFailureMessage((id, values) => translate(language, id, values),
+      [{ name: 'alpha', error }])
+    const lines = message.split('\n')
+    assert.equal(lines.length, 2, message)
+    assert.match(lines[0], /alpha/)
+    assert.equal(lines[1], error)
+  }
+})
+
+test('several failed consoles each get their own line', () => {
+  const message = consoleOpenFailureMessage((id, values) => translate('zh-TW', id, values),
+    [{ name: 'alpha', error: 'A' }, { name: 'beta', error: 'B' }])
+  assert.deepEqual(message.split('\n').slice(1), ['alpha：A', 'beta：B'])
+})
+
+test('the failure dialog keeps the line breaks of its message', () => {
+  const css = readFileSync(new URL('./app.css', import.meta.url), 'utf8')
+  assert.match(css, /#failure-message\{[^}]*white-space:pre-line/)
+})
+
+test('the WebView2 console message stays short', () => {
+  assert.ok(translate('zh-TW', 'manager.error.consoleViewerWebView2Missing').length <= 80)
+  assert.ok(translate('en', 'manager.error.consoleViewerWebView2Missing').length <= 140)
 })

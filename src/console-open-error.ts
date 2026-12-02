@@ -9,3 +9,15 @@ export function consoleOpenErrorId(raw: string): MessageId | undefined {
   if (/\bConsoleViewerLaunchFailed\b/.test(raw)) return 'manager.error.consoleViewerLaunchFailed'
   return undefined
 }
+
+export interface ConsoleOpenFailure { name: string; error: string }
+type Translate = (id: MessageId, values?: Record<string, string>) => string
+
+// One failure: which server, then its reason on its own line. Several: one line each.
+// Each reason already says what to do, so no general advice is added (#170).
+export function consoleOpenFailureMessage(t: Translate, failures: ConsoleOpenFailure[]): string {
+  if (failures.length === 1) return t('app.console.failedOne', { ...failures[0] })
+  return t('app.console.failed', {
+    failures: failures.map(failure => t('app.console.failure', { ...failure })).join('\n'),
+  })
+}
