@@ -451,6 +451,54 @@ fn tauri_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+/// The console viewer could not bring up its window. It ends at once: a Tauri setup error
+/// would only surface on the next window message, which a viewer without a window never
+/// gets, so the process would keep answering `console-open` with no window to show.
+#[cfg(windows)]
+fn viewer_start_failed(error: &str) -> ! {
+    eprintln!("InstanceHarbor server console failed to start: {error}");
+    if let Ok(log) = diagnostics::global() {
+        diagnostic_write(log.record(json!({
+            "type":"console-viewer-start-failed",
+            "error":diagnostics::safe_error(error),
+        })));
+    }
+    std::process::exit(1);
+}
+
+/// The console viewer found no WebView2 Runtime (#170). It shows no dialog: `console-open`
+/// reads the exit code and the GUI says what to install. A viewer waiting on a dialog held
+/// neither its lease nor its pipe, so every "Open console" started another one.
+#[cfg(windows)]
+fn viewer_webview2_missing(workspace: &str) -> ! {
+    eprintln!("InstanceHarbor server console needs the WebView2 Runtime, which was not found");
+    let workspace = std::path::Path::new(workspace);
+    if desktop_channel::validate_workspace(workspace, false).is_ok() {
+        desktop_channel::bind_workspace(workspace);
+    }
+    if let Ok(log) = diagnostics::global() {
+        diagnostic_write(log.record(json!({"type":"console-viewer-webview2-missing"})));
+    }
+    std::process::exit(instanceharbor::VIEWER_WEBVIEW2_MISSING_EXIT as i32);
+}
+
+/// The viewer's WebView2 browser or page renderer ended or hung after the window came up.
+/// The viewer would still count as ready and report opened tabs nobody can see, so it ends;
+/// the next `console-open` starts a new one. Servers keep running in their Hosts.
+#[cfg(windows)]
+fn viewer_page_lost(kind: i32, reason: Option<i32>, exit: Option<i32>) -> ! {
+    eprintln!("InstanceHarbor server console lost its page (WebView2 failure kind {kind})");
+    if let Ok(log) = diagnostics::global() {
+        diagnostic_write(log.record(json!({
+            "type":"console-viewer-page-lost",
+            "kind":kind,
+            "reason":reason,
+            "exitCode":exit,
+        })));
+    }
+    std::process::exit(1);
+}
+
 #[cfg(windows)]
 fn run_console(workspace: &str) -> Result<(), String> {
     desktop_channel::validate_workspace(std::path::Path::new(workspace), false)?;
@@ -459,6 +507,13 @@ fn run_console(workspace: &str) -> Result<(), String> {
     let Some(viewer) = instanceharbor::ConsoleViewer::start(workspace)? else {
         return Ok(());
     };
+    // WebView2 can also fail after `build()` returns; Tauri only logs that.
+    let started = viewer.startup_deadline();
+    std::thread::spawn(move || {
+        if !started() {
+            viewer_start_failed("ConsoleViewerStartupDeadline");
+        }
+    });
     let mut context = tauri_context();
     context.config_mut().identifier = desktop_channel::IDENTIFIER.into();
     context.config_mut().app.windows.clear();
@@ -498,11 +553,30 @@ fn run_console(workspace: &str) -> Result<(), String> {
             .enable_clipboard_access()
             .devtools(false)
             .visible(false);
+            // The GUI shares this data folder, so the viewer creates its environment the
+            // same way: other options make WebView2 refuse it (0x8007139F).
             let window = match workspace_binding::webview_data_directory() {
-                Some(folder) => window.data_directory(folder),
+                Some(folder) => match webview_start::environment(&folder, None) {
+                    Ok(environment) => window.data_directory(folder).with_environment(environment),
+                    Err(error) => viewer_start_failed(&error),
+                },
                 None => window,
             }
-            .build()?;
+            .build()
+            .unwrap_or_else(|error| viewer_start_failed(&error.to_string()));
+            let watched = window.with_webview(|webview| {
+                let watching = webview_start::on_process_failed(&webview, |kind, reason, exit| {
+                    if webview_start::page_lost(kind) {
+                        viewer_page_lost(kind, reason, exit);
+                    }
+                });
+                if let Err(error) = watching {
+                    eprintln!("Could not watch the console's WebView2 processes: {error}");
+                }
+            });
+            if let Err(error) = watched {
+                eprintln!("Could not watch the console's WebView2 processes: {error}");
+            }
             if let Err(error) =
                 window_placement::fit_window(&window, CONSOLE_SIZE, CONSOLE_MIN_SIZE)
             {
@@ -591,19 +665,25 @@ fn main() {
     // not keep running and block the next launch.
     startup_timing::mark("installation-lease");
     #[cfg(windows)]
-    if !webview_runtime::ensure_available() {
+    let console = match std::env::args().collect::<Vec<_>>().as_slice() {
+        [_, workspace, mode] if mode == "native-console" => Some(workspace.clone()),
+        _ => None,
+    };
+    #[cfg(windows)]
+    if !webview_runtime::ensure_available(console.is_some()) {
+        if let Some(workspace) = &console {
+            viewer_webview2_missing(workspace);
+        }
         std::process::exit(1);
     }
     startup_timing::mark("webview-runtime-checked");
     #[cfg(windows)]
-    if let [_, workspace, mode] = std::env::args().collect::<Vec<_>>().as_slice() {
-        if mode == "native-console" {
-            if let Err(error) = run_console(workspace) {
-                eprintln!("InstanceHarbor server console failed to start: {error}");
-                std::process::exit(1);
-            }
-            return;
+    if let Some(workspace) = &console {
+        if let Err(error) = run_console(workspace) {
+            eprintln!("InstanceHarbor server console failed to start: {error}");
+            std::process::exit(1);
         }
+        return;
     }
     #[cfg(windows)]
     if !desktop_channel::DEVELOPMENT
@@ -938,6 +1018,48 @@ mod console_viewer_exit_tests {
         let close = body(&source(), "fn terminal_close(");
         assert!(close.contains("let (removed, exit) = viewer.close(&run, version)?;"));
         assert!(close.contains("if exit {\n        app.exit(0);\n    }"));
+    }
+
+    #[test]
+    fn the_viewer_window_uses_the_gui_webview2_environment_options() {
+        // Both processes share one WebView2 data folder. Different options make the second
+        // one fail with 0x8007139F, and Tauri only logs that: the viewer had no window.
+        let console = body(&source(), "fn run_console(");
+        assert!(console.contains("webview_start::environment(&folder, None)"));
+        assert!(console.contains(".with_environment(environment)"));
+    }
+
+    #[test]
+    fn a_viewer_whose_window_fails_ends_instead_of_answering_without_a_window() {
+        // A setup error would only panic on the next window message, which never comes.
+        let console = body(&source(), "fn run_console(");
+        assert!(console.contains("viewer_start_failed("));
+        assert!(!console.contains(".build()?;"), "window errors end the viewer, not setup");
+        assert!(console.contains("viewer.startup_deadline()"));
+    }
+
+    #[test]
+    fn a_viewer_whose_page_is_lost_later_ends_instead_of_answering_without_it() {
+        // Once shown, a viewer counts as ready; a WebView2 failure afterwards would leave
+        // console-open reporting a window that shows nothing.
+        let console = body(&source(), "fn run_console(");
+        assert!(console.contains("webview_start::on_process_failed("));
+        assert!(console.contains("webview_start::page_lost(kind)"));
+        assert!(console.contains("viewer_page_lost(kind, reason, exit)"));
+    }
+
+    #[test]
+    fn a_viewer_without_webview2_records_it_and_ends_with_its_own_exit_code() {
+        // #170: console-open reads this exit code instead of starting the viewer again.
+        let main = body(&source(), "fn main(");
+        assert!(main.contains("webview_runtime::ensure_available(console.is_some())"));
+        assert!(main.contains("viewer_webview2_missing(workspace)"));
+        let missing = body(&source(), "fn viewer_webview2_missing(");
+        assert!(missing.contains(r#""type":"console-viewer-webview2-missing""#));
+        assert!(missing.contains("std::process::exit(instanceharbor::VIEWER_WEBVIEW2_MISSING_EXIT as i32)"));
+        // The development channel writes each workspace's log to its own folder.
+        let bind = missing.find("bind_workspace(").expect("binds the workspace");
+        assert!(bind < missing.find("diagnostics::global()").expect("records the event"));
     }
 
     #[test]

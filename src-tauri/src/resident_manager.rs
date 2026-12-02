@@ -1265,12 +1265,24 @@ fn process_auto_restart(root: &Path, state: &Mutex<State>) -> Result<()> {
     Ok(())
 }
 
+/// Whether the once-a-second sweep below has anything to do for this server (#118).
+/// The full check reads the registration, the management scope and the status, about
+/// 6 ms for each server, so 16 stopped servers kept the Manager near 5% of a core with
+/// nothing deferred. These are existence checks only; the full check still verifies
+/// every path it reads.
+fn may_have_deferred_work(root: &Path, name: &str) -> bool {
+    deferred_settings::may_have_pending(root, name) || world_live::may_have_work(root, name)
+}
+
 fn recover_deferred_settings(root: &Path) -> Result<()> {
     let mut checked_live_rule = false;
     for entry in fs::read_dir(root.join("registry")).map_err(fail)? {
         let path = entry.map_err(fail)?.path();
         let Some(name) = path.file_stem().and_then(|name| name.to_str()) else { continue };
-        if path.extension().is_none_or(|ext| ext != "json") || !instance_name(name) {
+        if path.extension().is_none_or(|ext| ext != "json")
+            || !instance_name(name)
+            || !may_have_deferred_work(root, name)
+        {
             continue;
         }
         let config = instance(root, name)?;
@@ -1699,5 +1711,63 @@ mod gui_identity_tests {
         assert!(source.contains("(\"app-exit\", []) => {
             if !exit_app_locked(shared, state, |gui| farewell(root, &gui))?"));
         assert!(source.contains("request_exit: Box::new(move || exit_app(&exit_root, &exit_state))"));
+    }
+}
+
+#[cfg(test)]
+mod deferred_sweep_tests {
+    use super::*;
+
+    struct Workspace(PathBuf);
+
+    impl Workspace {
+        fn new() -> Self {
+            let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+                "ih-deferred-sweep-test-{}-{}",
+                std::process::id(),
+                clock()
+            ));
+            crate::windows::dispatch(&[root.to_string_lossy().into_owned(), "init".into()]).unwrap();
+            // A registration the full sweep cannot read: reading it fails the sweep.
+            fs::write(record_path(&root, "idle"), b"not json").unwrap();
+            Self(root)
+        }
+    }
+
+    impl Drop for Workspace {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    // #118: with 16 stopped servers and nothing deferred, the sweep that runs every
+    // second read each registration, scope and status, about 6 ms per server.
+    #[test]
+    fn the_sweep_skips_a_server_with_nothing_deferred() {
+        let workspace = Workspace::new();
+        assert!(!may_have_deferred_work(&workspace.0, "idle"));
+        recover_deferred_settings(&workspace.0).unwrap();
+    }
+
+    #[test]
+    fn the_sweep_reads_a_server_with_anything_deferred() {
+        for (folder, entry, directory) in [
+            ("deferred-settings", "instance-idle.json", false),
+            ("deferred-settings", "world-idle.json", false),
+            ("history", "queued-world-idle.json", false),
+            ("history", "world-live-idle", true),
+        ] {
+            let workspace = Workspace::new();
+            let folder = workspace.0.join(folder);
+            fs::create_dir_all(&folder).unwrap();
+            if directory {
+                fs::create_dir(folder.join(entry)).unwrap();
+            } else {
+                fs::write(folder.join(entry), b"{}").unwrap();
+            }
+            assert!(may_have_deferred_work(&workspace.0, "idle"), "{entry}");
+            // The full path runs, and fails on the unreadable registration as before.
+            assert!(recover_deferred_settings(&workspace.0).is_err(), "{entry}");
+        }
     }
 }

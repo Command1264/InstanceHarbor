@@ -113,7 +113,7 @@ test('Setup installs for the current user or for all users and keeps the registe
 
 test('the GUI checks WebView2 before it takes the single-instance lock', () => {
   const main = read('../src-tauri/src/main.rs')
-  const check = main.indexOf('webview_runtime::ensure_available()')
+  const check = main.indexOf('webview_runtime::ensure_available(')
   assert.ok(check > 0 && check < main.indexOf('gui_singleton::acquire()'))
 })
 

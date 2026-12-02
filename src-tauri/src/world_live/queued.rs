@@ -67,7 +67,11 @@ fn entry(root: &Path, name: &str) -> Result<PathBuf> {
     if !instance_name(name) {
         return Err("InvalidWorldRequest".into());
     }
-    Ok(child_directory(root, "history")?.join(format!("queued-world-{name}.json")))
+    Ok(child_directory(root, "history")?.join(file_name(name)))
+}
+
+pub(super) fn file_name(name: &str) -> String {
+    format!("queued-world-{name}.json")
 }
 
 fn read_bounded<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
@@ -129,7 +133,7 @@ pub(super) fn verified(root: &Path, config: &Instance) -> Result<(PathBuf, CoreP
     {
         return Err("CoreIdentityChanged".into());
     }
-    let core = core_maintenance::trusted_profile(config, hash).ok_or("WorldProfileUnverified")?;
+    let core = core_maintenance::known_profile(config, &jar, hash).ok_or("WorldProfileUnverified")?;
     if !matches!(core.family.as_str(), "PAPER" | "FOLIA" | "SPIGOT") {
         return Err("WorldProfileUnverified".into());
     }

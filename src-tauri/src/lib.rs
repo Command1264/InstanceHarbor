@@ -4,6 +4,7 @@ mod windows;
 pub use windows::{
     clear_scheduled_webview, dispatch, fast_open_enabled, dispatch_with_core_progress, dispatch_with_creation_progress,
     gui_singleton, ConsoleRequest, ConsoleViewer, CoreUpdatePhase, CreationPhase,
+    VIEWER_WEBVIEW2_MISSING_EXIT,
 };
 pub mod about;
 pub mod app_version;

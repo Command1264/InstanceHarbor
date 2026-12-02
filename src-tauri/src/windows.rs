@@ -2,7 +2,7 @@
 mod console_viewer;
 #[path = "native_console.rs"]
 mod native_console;
-pub use console_viewer::ConsoleViewer;
+pub use console_viewer::{ConsoleViewer, VIEWER_WEBVIEW2_MISSING_EXIT};
 pub use native_console::Request as ConsoleRequest;
 #[path = "content_revision.rs"]
 mod content_revision;
@@ -426,6 +426,7 @@ unsafe extern "system" {
         user: *mut u64,
     ) -> i32;
     fn TerminateProcess(handle: *mut c_void, exit_code: u32) -> i32;
+    fn GetExitCodeProcess(handle: *mut c_void, exit_code: *mut u32) -> i32;
     fn CloseHandle(handle: *mut c_void) -> i32;
     fn QueryFullProcessImageNameW(
         handle: *mut c_void,
@@ -622,6 +623,12 @@ fn child_directory(parent: &Path, name: &str) -> Result<PathBuf> {
     Ok(resolved)
 }
 
+/// False only when `path` is certainly absent. For skipping work cheaply: the caller
+/// still verifies the path before reading it when this returns true.
+fn may_exist(path: &Path) -> bool {
+    !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
 fn no_redirect(path: &Path) -> Result<()> {
     let resolved = fs::canonicalize(path).map_err(fail)?;
     if resolved != path {
@@ -744,10 +751,8 @@ fn launch_java(root: &Path, config: &Instance, directory: &Path) -> Result<PathB
     let jar = core_artifact::jar(directory, config);
     no_redirect(&jar)?;
     let digest = content_revision::file_revision(&jar)?;
-    // Java selection may use an unverified profile recorded for this exact file.
-    let profile = core_maintenance::trusted_profile(config, digest.clone())
-        .or_else(|| config.core_profile.clone().filter(|profile| profile.sha256 == digest))
-        .ok_or("AutoJavaUnavailable")?;
+    // Java selection may use an unverified profile of this exact file (#166).
+    let profile = core_maintenance::known_profile(config, &jar, digest).ok_or("AutoJavaUnavailable")?;
     global_java::resolve(root, &profile)
 }
 
@@ -1335,6 +1340,24 @@ fn status(root: &Path, config: &Instance) -> Result<Value> {
 }
 
 fn launch_detached(exe: &Path, root: &Path, arguments: &str) -> Result<u32> {
+    let (pid, _process) = spawn_detached(exe, root, arguments)?;
+    Ok(pid)
+}
+/// Starts a detached process and keeps its handle, so the caller can read its exit code.
+fn launch_detached_process(exe: &Path, root: &Path, arguments: &str) -> Result<std::os::windows::io::OwnedHandle> {
+    spawn_detached(exe, root, arguments).map(|(_, process)| process)
+}
+/// The exit code of a process started here, or `None` while it runs.
+fn process_exit_code(process: &std::os::windows::io::OwnedHandle) -> Result<Option<u32>> {
+    use std::os::windows::io::AsRawHandle;
+    const STILL_ACTIVE: u32 = 259;
+    let mut code = 0;
+    if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
+        return Err(fail(io::Error::last_os_error()));
+    }
+    Ok((code != STILL_ACTIVE).then_some(code))
+}
+fn spawn_detached(exe: &Path, root: &Path, arguments: &str) -> Result<(u32, std::os::windows::io::OwnedHandle)> {
     use std::os::windows::ffi::OsStrExt;
     let app: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
     let exe = exe.to_str().ok_or("InvalidHostPath")?;
@@ -1367,11 +1390,12 @@ fn launch_detached(exe: &Path, root: &Path, arguments: &str) -> Result<u32> {
     if ok == 0 {
         return Err(fail(io::Error::last_os_error()));
     }
-    unsafe {
+    // CreateProcessW returned a new handle with full access; it is owned from here on.
+    let owned = unsafe {
         CloseHandle(process.thread);
-        CloseHandle(process.process);
-    }
-    Ok(process.pid)
+        <std::os::windows::io::OwnedHandle as std::os::windows::io::FromRawHandle>::from_raw_handle(process.process)
+    };
+    Ok((process.pid, owned))
 }
 fn launch_host(exe: &Path, root: &Path, name: &str, run: &str) -> Result<Identity> {
     identity(launch_detached(exe, root, &format!("host {name} {run}"))?)

@@ -61,6 +61,7 @@ export const policyMessages = {
   'policy.reason.ruleReadback': ['尚未接入已核對工作階段的遊戲規則讀回。', 'Game rule readback from a verified session is not supported yet.'],
   'policy.reason.timeReadback': ['時間需要獨立確認及工作階段讀回。', 'Time needs its own confirmation and session readback.'],
   'policy.reason.profileUnknown': ['無法核對核心與 Minecraft 版本。', 'Could not verify the core and Minecraft version.'],
+  'policy.reason.versionUnverified': ['尚未核對此 Minecraft 版本是否有這個欄位。', 'Not yet checked whether this Minecraft version has this setting.'],
   'policy.reason.spigotOverride': ['Spigot 可能覆寫此值，需先核對有效設定。', 'Spigot may override this value. Verify the effective setting first.'],
   'policy.reason.noUniqueValue': ['找不到唯一的目前值，需先核對設定檔。', 'No single current value was found. Check the configuration file first.'],
   'policy.reason.manualFormat': ['此值的格式需要人工處理。', 'This value’s format needs manual handling.'],

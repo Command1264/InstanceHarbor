@@ -92,6 +92,16 @@ try {
     }
 } finally { $archive.Dispose() }
 
+# The kept PDBs must belong to the executables that ship (#118): the symbol index names each
+# executable by its SHA-256, which must be the one in the ZIP.
+$symbols = Join-Path $outputPath 'symbols'
+$symbolIndex = @(Get-Content -LiteralPath (Join-Path $symbols 'index.jsonl') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+foreach ($name in 'InstanceHarbor.exe', 'ihctl.exe') {
+    $kept = @($symbolIndex | Where-Object binary -CEQ $name)
+    if ($kept.Count -ne 1 -or $kept[0].imageSha256 -ne $zipHashes[$name]) { throw "The kept PDB of $name is not for the executable in the ZIP." }
+    "PDB kept for ZIP/$name ($($kept[0].pdbKey))"
+}
+
 # 5. The Setup: 7-Zip reads NSIS installers. The files must be the ones in the ZIP.
 $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
 if ($sevenZip) {
@@ -132,4 +142,5 @@ if ($Install) {
     zipSha256 = $zip.sha256
     setup = $setup.setup
     setupSha256 = $setup.setupSha256
+    symbols = $symbols
 }
