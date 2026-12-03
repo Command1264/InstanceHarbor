@@ -17,15 +17,20 @@ only GUIs this script starts. It turns fast open on in that workspace with `ihct
 - TrayQuit:  the tray's Quit ends a hidden GUI (`gui-exit-requested`).
 - AppExit:   `ihctl app-exit`, which Setup and the in-app update use, ends a hidden GUI.
 - Off:       with fast open off, X ends the GUI as before.
+- Burst:     more GUIs start while the first one loads (`BurstDelaysMs`), as a double or triple
+             click on the tray icon does, and find its window before it is shown. X must still
+             hide the window, the tray's Open must show it again, and X must hide it again (#174).
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Workspace,
-    [ValidateSet('Reopen', 'HideLimit', 'TrayQuit', 'AppExit', 'Off')][string[]]$Case = @('Reopen', 'HideLimit', 'TrayQuit', 'AppExit', 'Off'),
+    [ValidateSet('Reopen', 'HideLimit', 'TrayQuit', 'AppExit', 'Off', 'Burst')][string[]]$Case = @('Reopen', 'HideLimit', 'TrayQuit', 'AppExit', 'Off', 'Burst'),
     [string]$BinaryDirectory = (Join-Path $PSScriptRoot '../src-tauri/target/x86_64-pc-windows-msvc/dev-channel'),
     [ValidateRange(1000, 600000)][int]$HideLimitMs = 5000,
     # How long an exit may take from the request until the GUI process has ended.
-    [ValidateRange(500, 60000)][int]$ExitLimitMs = 3000
+    [ValidateRange(500, 60000)][int]$ExitLimitMs = 3000,
+    # Burst: when the later GUIs start, in ms after the first one.
+    [int[]]$BurstDelaysMs = @(250, 450, 650, 850)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -111,12 +116,20 @@ function Get-Records([int]$processId) {
         Where-Object { $_.Trim() } | ForEach-Object { ($_ | ConvertFrom-Json).event })
 }
 
-function Start-Gui([hashtable]$environment = @{}) {
+# $laterMs: more GUIs start at these times after the first, as a burst of clicks does; their ids
+# go to $script:later.
+function Start-Gui([hashtable]$environment = @{}, [int[]]$laterMs = @()) {
     $start = [Diagnostics.ProcessStartInfo]::new($gui)
     $start.UseShellExecute = $false
     $start.Environment['IH_WORKSPACE'] = $Workspace
     foreach ($key in $environment.Keys) { $start.Environment[$key] = $environment[$key] }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::Start($start)
+    $script:later = @()
+    foreach ($delay in $laterMs) {
+        Start-Sleep -Milliseconds ([math]::Max(0, $delay - $clock.ElapsedMilliseconds))
+        $script:later += [Diagnostics.Process]::Start($start).Id
+    }
     Wait-Until { [IhFast]::Find($process.Id, 'Tauri Window', $true) -ne [IntPtr]::Zero } 30000 'the GUI window'
     Wait-Until { $null -ne (Get-Manager) } 15000 'the Manager'
     Wait-Until { [IhFast]::Find((Get-Manager).ProcessId, 'tray_icon_app', $false) -ne [IntPtr]::Zero } 15000 'the tray window'
@@ -168,7 +181,7 @@ try {
                 'Reopen' { @{ WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$DebugPort --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection" } }
                 default { @{} }
             }
-            $process = Start-Gui $environment
+            $process = Start-Gui $environment $(if ($way -eq 'Burst') { $BurstDelaysMs } else { @() })
             $null = $ours.Add($process.Id)
             if ($way -eq 'Reopen') {
                 # Counts the page's Manager calls with their times; the page keeps polling while shown.
@@ -223,6 +236,19 @@ try {
                     $result.exitMs = [math]::Round($clock.Elapsed.TotalMilliseconds)
                     $result.requested = @(Get-Records $process.Id | Where-Object { $_.type -eq 'gui-exit-requested' -and $_.hidden }).Count
                     $result.ok = $result.exited -and $result.requested -eq 1
+                }
+                'Burst' {
+                    # Hide-Gui above failed (timed out) when X left the window on screen.
+                    $duplicates = @($script:later | ForEach-Object { Get-Records $_ } | Where-Object type -eq 'gui-duplicate')
+                    $result.duplicates = $duplicates.Count
+                    $result.foundBeforeShown = @($duplicates | Where-Object { $_.existingWindowFound -and $_.holder -and !$_.holder.revealed }).Count
+                    Start-Sleep -Seconds 1
+                    Send-Tray $TrayOpenId
+                    Wait-Until { [IhFast]::Find($process.Id, 'Tauri Window', $true) -ne [IntPtr]::Zero } 10000 'the same GUI to show again'
+                    Start-Sleep -Seconds 1
+                    Hide-Gui $process
+                    $result.hideFallback = @(Get-Records $process.Id | Where-Object type -eq 'gui-hide-fallback').Count
+                    $result.ok = $result.foundBeforeShown -ge 1 -and !$process.HasExited
                 }
                 'AppExit' {
                     Start-Sleep -Seconds 2

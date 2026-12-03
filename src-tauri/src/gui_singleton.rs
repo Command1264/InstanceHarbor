@@ -31,6 +31,18 @@ unsafe extern "system" {
     fn ShowWindowAsync(window: Handle, command: i32) -> i32;
     fn SetForegroundWindow(window: Handle) -> i32;
     fn FlashWindow(window: Handle, invert: i32) -> i32;
+    fn AllowSetForegroundWindow(pid: u32) -> i32;
+}
+
+const SW_RESTORE: i32 = 9;
+
+/// What a later launch does to the lock holder's main window before bringing it forward.
+/// Only a minimized window is restored. A window that is not visible was either not shown yet
+/// or hidden by fast open; its own process shows it (`present_window`, or the show request).
+/// Showing it from here leaves tao's visibility flag behind, so the next hide did nothing and
+/// left a blank window (#174).
+fn external_show(iconic: bool, visible: bool) -> Option<i32> {
+    (iconic && visible).then_some(SW_RESTORE)
 }
 
 /// One GUI per channel; the development channel allows one per workspace.
@@ -112,28 +124,31 @@ pub fn focus_existing() -> bool {
     };
     // The main window title names the workspace, so only this workspace's GUI matches.
     let title = crate::desktop_channel::product_title(crate::desktop_channel::workspace_name().as_deref());
-    let mut target: Target = (executable, title, std::ptr::null_mut());
+    let mut target: Target = (executable, title, std::ptr::null_mut(), 0);
     unsafe {
         EnumWindows(find_existing, (&mut target as *mut Target) as isize);
         let window = target.2;
         if window.is_null() {
             return false;
         }
-        if IsIconic(window) != 0 {
-            ShowWindowAsync(window, 9);
-        } else if IsWindowVisible(window) == 0 {
-            // The window may be hidden in the notification area; SW_SHOW restores it.
-            ShowWindowAsync(window, 5);
+        let visible = IsWindowVisible(window) != 0;
+        if let Some(command) = external_show(IsIconic(window) != 0, visible) {
+            ShowWindowAsync(window, command);
         }
-        if SetForegroundWindow(window) == 0 {
-            FlashWindow(window, 1);
+        if visible {
+            if SetForegroundWindow(window) == 0 {
+                FlashWindow(window, 1);
+            }
+        } else {
+            // The holder shows the window itself; let it take the foreground when it does.
+            AllowSetForegroundWindow(target.3);
         }
     }
     true
 }
 
-/// The executable, the expected main window title, and the window found.
-type Target = (PathBuf, String, Handle);
+/// The executable, the expected main window title, the window found and its process id.
+type Target = (PathBuf, String, Handle, u32);
 
 unsafe extern "system" fn find_existing(window: Handle, context: isize) -> i32 {
     let target = unsafe { &mut *(context as *mut Target) };
@@ -153,12 +168,25 @@ unsafe extern "system" fn find_existing(window: Handle, context: isize) -> i32 {
         return 1;
     }
     target.2 = window;
+    target.3 = pid;
     0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_launch_never_shows_a_window_the_holder_has_not_shown() {
+        // Minimized: restore it.
+        assert_eq!(external_show(true, true), Some(SW_RESTORE));
+        // Already on screen: only bring it forward.
+        assert_eq!(external_show(false, true), None);
+        // Not shown yet, or hidden by fast open: the holder shows it itself. Showing it from
+        // outside leaves tao's visibility flag behind, and the next hide does nothing (#174).
+        assert_eq!(external_show(false, false), None);
+        assert_eq!(external_show(true, false), None);
+    }
 
     #[test]
     fn an_exit_request_reaches_the_event_of_that_process_only() {

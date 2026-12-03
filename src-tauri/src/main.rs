@@ -237,10 +237,10 @@ fn present_window_inner(window: tauri::WebviewWindow, theme: String) -> Result<(
         eprintln!("Could not set the window background color: {error}");
     }
     // Only the first call reveals the window. Later theme refreshes must not pull a
-    // window the user hid in the notification area back onto the screen.
-    if !WINDOW_REVEALED.load(Ordering::SeqCst)
-        && !window.is_visible().map_err(|error| error.to_string())?
-    {
+    // window the user hid in the notification area back onto the screen. The first call
+    // shows it even when it is already visible, so tao's visibility flag matches the screen;
+    // otherwise the next hide does nothing (#174).
+    if first {
         window.show().map_err(|error| error.to_string())?;
     }
     if first {
@@ -721,9 +721,10 @@ fn main() {
         Ok(None) => match replace_stuck_gui() {
             Ok(lease) => lease,
             Err(holder) => {
+                // Bring a shown window forward, or let the holder take the foreground first.
+                let existing_window_found = instanceharbor::gui_singleton::focus_existing();
                 // A GUI in fast open mode shows its hidden window and resumes its page (#56).
                 startup_guard::request_show(&desktop_channel::gui_lock_name(desktop_channel::workspace_name().as_deref()));
-                let existing_window_found = instanceharbor::gui_singleton::focus_existing();
                 if let Ok(log) = diagnostics::global() {
                     diagnostic_write(log.record(json!({
                         "type":"gui-duplicate",

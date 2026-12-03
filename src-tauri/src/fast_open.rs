@@ -149,6 +149,7 @@ mod platform {
         if let Err(error) = window.hide() {
             eprintln!("Could not hide the main window: {error}");
         }
+        ensure_hidden(window);
         if let Err(error) =
             window.with_webview(|webview| crate::webview_start::suspend(webview, true))
         {
@@ -171,6 +172,27 @@ mod platform {
         if let Err(error) = spawned {
             eprintln!("GUI hide timer could not start: {error}");
         }
+    }
+
+    /// tao hides only when its own visibility flag changes. A window shown by another process
+    /// left that flag behind and stayed on screen, blank, after X (#174). Hide it directly
+    /// and record that it happened.
+    fn ensure_hidden(window: &tauri::WebviewWindow) {
+        if !window.is_visible().unwrap_or(false) {
+            return;
+        }
+        let hidden = window.hwnd().is_ok_and(|handle| {
+            unsafe { ShowWindow(handle.0 as _, SW_HIDE) };
+            !window.is_visible().unwrap_or(true)
+        });
+        record(json!({"type":"gui-hide-fallback","hidden":hidden}));
+    }
+
+    const SW_HIDE: i32 = 0;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn ShowWindow(window: *mut std::ffi::c_void, command: i32) -> i32;
     }
 
     /// Another launch asked for the window (startup_guard's show event).
