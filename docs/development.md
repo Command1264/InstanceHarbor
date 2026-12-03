@@ -1,4 +1,4 @@
-# InstanceHarbor Windows 1.5.0
+# InstanceHarbor Windows 1.5.1
 
 新候選使用 `packaging/build-product.ps1` 建置並核對內嵌 Vite 資產；`scripts/launch-product.ps1` 只開啟本次已核對的隔離 Agent 工作區。
 
@@ -195,7 +195,7 @@ repository 根目錄只放專案設定、Vite 入口（`index.html`、`console.h
   - 隱藏的視窗收不到 `WM_CLOSE`，所以「結束」與 `app-exit`（Setup 與應用程式內更新也經它關閉 GUI）另外對每個已核對的 GUI 設定它的結束事件
     （`Local\InstanceHarbor-GUI-Exit-<PID>`，`gui_singleton::signal_exit`），GUI 收到後記錄 `gui-exit-requested` 並結束。
   - 顯示過主視窗後才隱藏的 GUI 不會被 #117 的接手當成卡住。
-  - 主視窗只由自己的程序顯示（#174）。Tao 記錄視窗是否可見，只在紀錄改變時才呼叫 `ShowWindow`。1.5.0 以前，GUI 載入期間再開一次
+  - 主視窗只由自己的程序顯示（#174）。Tao 記錄視窗是否可見，只在紀錄改變時才呼叫 `ShowWindow`。1.5.0 及更早的版本中，GUI 載入期間再開一次
     （例如連點系統匣圖示）時，後開的 GUI 會用 `ShowWindowAsync` 從外部顯示主視窗，Tao 的紀錄沒有更新，之後按 X 只暫停了 WebView2，
     視窗留在畫面上變成空白。現在後開的 GUI 只還原最小化的視窗並送出顯示請求（`gui_singleton::focus_existing`）；
     `present_window` 第一次一律呼叫 `show()`；隱藏後視窗仍可見時改用 Win32 隱藏並記錄 `gui-hide-fallback`。
