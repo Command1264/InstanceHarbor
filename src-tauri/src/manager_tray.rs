@@ -232,6 +232,7 @@ fn run(root: &Path, gui: &Path, hooks: &Hooks, stop: &AtomicBool) -> Result<()> 
     let clicks = TrayIconEvent::receiver();
     let mut next_refresh = Instant::now();
     let mut shown: Option<(Option<u32>, bool)> = None;
+    let mut gate = ClickGate::default();
     while !stop.load(Ordering::SeqCst) && !(hooks.exiting)() {
         pump_messages();
         while let Ok(event) = menus.try_recv() {
@@ -243,7 +244,9 @@ fn run(root: &Path, gui: &Path, hooks: &Hooks, stop: &AtomicBool) -> Result<()> 
         }
         while let Ok(event) = clicks.try_recv() {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                open_gui(root, gui, chinese);
+                if gate.allow(Instant::now(), double_click_time()) {
+                    open_gui(root, gui, chinese);
+                }
             }
         }
         if Instant::now() >= next_refresh {
@@ -265,6 +268,26 @@ fn run(root: &Path, gui: &Path, hooks: &Hooks, stop: &AtomicBool) -> Result<()> 
     drop(tray);
     pump_messages();
     Ok(())
+}
+
+/// A double or triple click on the icon opens the GUI once (#174). Each click restarts the
+/// quiet time, so a burst counts as one click.
+#[derive(Default)]
+struct ClickGate {
+    last: Option<Instant>,
+}
+
+impl ClickGate {
+    fn allow(&mut self, now: Instant, interval: Duration) -> bool {
+        let quiet = self.last.is_none_or(|last| now.saturating_duration_since(last) >= interval);
+        self.last = Some(now);
+        quiet
+    }
+}
+
+#[cfg(not(test))]
+fn double_click_time() -> Duration {
+    Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }).clamp(200, 1000))
 }
 
 #[cfg(not(test))]
@@ -399,6 +422,8 @@ unsafe extern "system" {
     fn MessageBoxW(window: RawWindow, text: *const u16, caption: *const u16, flags: u32) -> i32;
     #[cfg(not(test))]
     fn AllowSetForegroundWindow(pid: u32) -> i32;
+    #[cfg(not(test))]
+    fn GetDoubleClickTime() -> u32;
     fn EnumWindows(callback: unsafe extern "system" fn(RawWindow, isize) -> i32, context: isize) -> i32;
     fn GetWindowThreadProcessId(window: RawWindow, pid: *mut u32) -> u32;
     fn IsWindowVisible(window: RawWindow) -> i32;
@@ -500,6 +525,25 @@ mod tests {
         let builder = builder.expect("run() builds the tray icon");
         assert!(!builder.contains(".with_tooltip("), "the refresh loop sets the tooltip after registration");
         assert!(source.contains("tray.set_tooltip(Some(tooltip("));
+    }
+}
+
+#[cfg(test)]
+mod click_gate_tests {
+    use super::*;
+
+    #[test]
+    fn a_burst_of_clicks_opens_the_gui_once() {
+        let interval = Duration::from_millis(500);
+        let start = Instant::now();
+        let mut gate = ClickGate::default();
+        assert!(gate.allow(start, interval));
+        // A double or triple click (#174).
+        assert!(!gate.allow(start + Duration::from_millis(120), interval));
+        assert!(!gate.allow(start + Duration::from_millis(480), interval));
+        // The quiet time counts from the last click, so a long burst still opens once.
+        assert!(!gate.allow(start + Duration::from_millis(900), interval));
+        assert!(gate.allow(start + Duration::from_millis(1500), interval));
     }
 }
 
